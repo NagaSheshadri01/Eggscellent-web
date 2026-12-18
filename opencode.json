@@ -24,7 +24,26 @@
             }
         },
         "build": {
-            "model": "omniroute/app-architect"
+            "model": "omniroute/app-architect",
+            "permission": {
+                "edit": {
+                    "*": "allow",
+                    "AGENTS.md": "deny",
+                    "CLAUDE.md": "deny",
+                    ".context/ARCHIVE.md": "deny"
+                },
+                "bash": {
+                    "*": "allow",
+                    "git commit*": "deny",
+                    "git push*": "deny",
+                    "git reset*": "deny",
+                    "git checkout*": "deny",
+                    "git clean*": "deny",
+                    "npm run dev*": "deny",
+                    "wrangler dev*": "deny",
+                    "*opennextjs-cloudflare*": "deny"
+                }
+            }
         },
         "explore": {
             "model": "omniroute/fast-builder",

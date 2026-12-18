@@ -1,0 +1,22 @@
+{
+    "permissions": {
+        "deny": [
+            "Edit(/AGENTS.md)",
+            "Write(/AGENTS.md)",
+            "Edit(/CLAUDE.md)",
+            "Write(/CLAUDE.md)",
+            "Edit(/.context/ARCHIVE.md)",
+            "Write(/.context/ARCHIVE.md)",
+            "Bash(git commit *)",
+            "Bash(git push *)",
+            "Bash(git reset *)",
+            "Bash(git checkout *)",
+            "Bash(git clean *)",
+            "Bash(npm run dev)",
+            "Bash(npm run dev *)",
+            "Bash(wrangler dev)",
+            "Bash(wrangler dev *)",
+            "Bash(*opennextjs-cloudflare*)"
+        ]
+    }
+}
