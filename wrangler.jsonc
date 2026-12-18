@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "eggscellent-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2025-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "keep_vars": true,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "APP_ENV": "development",
+    "MAINTENANCE_MODE": "OFF"
+  },
+  "services": [
+    {
+      "binding": "CRON_WORKER",
+      "service": "eggscellent-cron-worker",
+      "entrypoint": "CronWorkerEntrypoint"
+    }
+  ]
+}

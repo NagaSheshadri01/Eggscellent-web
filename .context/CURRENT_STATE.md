@@ -1,5 +1,5 @@
-Last Completed: Pre-Phase 1 Brownfield Audit (Playbook B read-only)
-Active Files: .context/CONVENTIONS.md, .context/MILESTONES.md, .context/CURRENT_STATE.md, supabase/migrations/*
-Next Step: Save & commit 7 Phase 1 SQL files (0001–0005, lockdown.sql, seed.sql), then execute M1.1 (Claude Code Build Mode)
+Last Completed: M1.1 (verified, pending commit)
+Active Files: package.json, package-lock.json, tsconfig.json, next.config.ts, postcss.config.mjs, components.json, open-next.config.ts, wrangler.jsonc, eslint.config.mjs, .gitignore (build artifacts added); deleted index.html, src/main.jsx, src/Home.jsx, src/styles.css
+Next Step: M1.2 (src/app scaffold, globals.css theme tokens, layout fonts, vitest.config.ts); then run build + test
 Rejected Approaches: None
-Blockers: None
+Blockers: None (legacy app.config.ts at repo root left untouched; vite remains only as transitive dep of vitest)

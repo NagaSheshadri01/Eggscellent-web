@@ -12,7 +12,7 @@
 
 ## Active Phase: Phase 1 — Infra & Verified SQL Spine
 
-- [ ] **M1.1 — Remove Legacy Vite Prototype & Scaffold Next.js 15 + Cloudflare Config**
+- [x] **M1.1 — Remove Legacy Vite Prototype & Scaffold Next.js 15 + Cloudflare Config**
   - Delete disposable Vite prototype files (`index.html`, `src/main.jsx`, `src/Home.jsx`, `src/styles.css`, `package-lock.json`); preserve `public/assets/*` untouched.
   - Author Next.js 15 (App Router, strict TypeScript), Tailwind CSS, shadcn/ui (`components.json`), Zod, Vitest, and `@opennextjs/cloudflare` configs: `package.json` (`typecheck`, `lint`, `build`, `test` scripts), `tsconfig.json`, `next.config.ts` (`images: { unoptimized: true }`, non-nonce CSP with `connect-src` + security headers), `open-next.config.ts`, `wrangler.jsonc` (`nodejs_compat`, `compatibility_date >= 2024-09-23`, `"keep_vars": true`, Cron RPC binding; R2 bindings deferred to Phase 6).
   - Install dependencies cleanly and confirm zero forbidden packages (`vite`, `@supabase/ssr`, Vercel adapters, tracking scripts).
