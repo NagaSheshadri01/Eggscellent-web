@@ -1,5 +1,5 @@
-Last Completed: M1.1 (verified, pending commit)
-Active Files: package.json, package-lock.json, tsconfig.json, next.config.ts, postcss.config.mjs, components.json, open-next.config.ts, wrangler.jsonc, eslint.config.mjs, .gitignore (build artifacts added); deleted index.html, src/main.jsx, src/Home.jsx, src/styles.css
-Next Step: M1.2 (src/app scaffold, globals.css theme tokens, layout fonts, vitest.config.ts); then run build + test
-Rejected Approaches: None
-Blockers: None (legacy app.config.ts at repo root left untouched; vite remains only as transitive dep of vitest)
+Last Completed: M1.2 (verified, pending commit)
+Active Files: src/app/{globals.css,layout.tsx,page.tsx,not-found.tsx}, vitest.config.mts, tests/unit/smoke.test.ts, package.json, package-lock.json (typescript ^5.8.3); deleted app.config.ts, vitest.config.ts
+Next Step: M1.3 (next task in .context/MILESTONES.md)
+Rejected Approaches: TS 6.0.3 (breaks CSS side-effect import); esbuild.jsx in Vitest 5 (ignored, oxc used)
+Blockers: None

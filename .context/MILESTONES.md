@@ -17,7 +17,7 @@
   - Author Next.js 15 (App Router, strict TypeScript), Tailwind CSS, shadcn/ui (`components.json`), Zod, Vitest, and `@opennextjs/cloudflare` configs: `package.json` (`typecheck`, `lint`, `build`, `test` scripts), `tsconfig.json`, `next.config.ts` (`images: { unoptimized: true }`, non-nonce CSP with `connect-src` + security headers), `open-next.config.ts`, `wrangler.jsonc` (`nodejs_compat`, `compatibility_date >= 2024-09-23`, `"keep_vars": true`, Cron RPC binding; R2 bindings deferred to Phase 6).
   - Install dependencies cleanly and confirm zero forbidden packages (`vite`, `@supabase/ssr`, Vercel adapters, tracking scripts).
 
-- [ ] **M1.2 — Port Locked Visual Theme Shell & Vitest Harness**
+- [x] **M1.2 — Port Locked Visual Theme Shell & Vitest Harness**
   - Port the verbatim visual theme tokens from `.context/CONVENTIONS.md` into `src/app/globals.css` (`:root` variables, typography, radii, shadows, focus-visible gold ring, responsive storefront frame utilities).
   - Create `src/app/layout.tsx` (`Plus Jakarta Sans` + `Inter` via `next/font/google`, `theme-color: #faf9f5`), minimal session-independent `src/app/page.tsx` storefront shell, `src/app/not-found.tsx` stealth 404 view, and `vitest.config.ts` with a smoke unit test.
   - Verify `npm run typecheck && npm run build && npm test -- --run`.

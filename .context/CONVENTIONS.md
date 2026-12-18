@@ -151,3 +151,5 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 ## 8. Durable Gotchas & Rejected Approaches
 
 - *(Appended by CLIs only on verified Session Closure when a non-obvious framework quirk or rejected approach is discovered.)*
+- **TypeScript pin:** TS 6.x fails Next 15 builds on plain side-effect CSS imports (`import "./globals.css"` -> TS2882); keep `typescript` pinned to `^5.8.3` (resolves 5.9.x).
+- **Vitest 5 JSX:** Vitest 5 uses oxc, not esbuild (`esbuild.jsx` is ignored). With `jsx: "preserve"` in tsconfig, set `oxc: { jsx: { runtime: "automatic" } }` in `vitest.config.mts` (`.mts` avoids the ESM-as-CJS warning); no `@vitejs/plugin-react` needed.

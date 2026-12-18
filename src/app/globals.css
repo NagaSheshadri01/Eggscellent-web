@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+:root {
+  --cream: #faf9f5;
+  --white: #ffffff;
+  --forest: #0a3622;
+  --forest-hover: #12492f;
+  --canvas: #e9eee8;
+  --muted: #6e786f;
+  --line: #dee3d9;
+  --pale-green: #eef3e9;
+  --pale-green-hover: #e3eddf;
+  --pale-yellow: #fff1c9;
+  --gold: #f4b41a;
+  --whatsapp: #25d366;
+  --cutoff: #e65100;
+  --locked: #fff1e7;
+  --skipped: #eceeeb;
+  --disabled: #a7ada7;
+}
+
+@theme inline {
+  --color-cream: var(--cream);
+  --color-white: var(--white);
+  --color-forest: var(--forest);
+  --color-forest-hover: var(--forest-hover);
+  --color-canvas: var(--canvas);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-pale-green: var(--pale-green);
+  --color-pale-green-hover: var(--pale-green-hover);
+  --color-pale-yellow: var(--pale-yellow);
+  --color-gold: var(--gold);
+  --color-whatsapp: var(--whatsapp);
+  --color-cutoff: var(--cutoff);
+  --color-locked: var(--locked);
+  --color-skipped: var(--skipped);
+  --color-disabled: var(--disabled);
+
+  --font-sans: var(--font-inter), Arial, sans-serif;
+  --font-display: var(--font-jakarta), sans-serif;
+
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 18px;
+  --radius-pill: 19px;
+
+  --shadow-header: 0 4px 16px rgba(10, 54, 34, 0.05);
+  --shadow-popover: 0 8px 20px rgba(10, 54, 34, 0.14);
+  --shadow-frame: 0 16px 44px rgba(10, 54, 34, 0.12);
+  --shadow-focus: 0 0 0 3px rgba(10, 54, 34, 0.08);
+}
+
+html,
+body {
+  min-width: 320px;
+  background: #e9eee8;
+  color: var(--forest);
+  font-family: var(--font-inter), Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.storefront-outer {
+  background: var(--canvas);
+  min-height: 100vh;
+}
+
+.storefront-frame {
+  width: min(390px, 100%);
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0 auto;
+  background: var(--cream);
+}
+
+.storefront-section {
+  padding: 24px 16px;
+}
+
+.storefront-hero-title {
+  font-family: var(--font-jakarta), sans-serif;
+  font-weight: 800;
+  font-size: 34px;
+  line-height: 1.1;
+}
+
+.storefront-product-photo {
+  width: 88px;
+  height: 88px;
+}
+
+.storefront-product-name {
+  font-size: 15px;
+}
+
+.storefront-promise {
+  font-size: 10px;
+}
+
+@media (min-width: 600px) {
+  .storefront-outer {
+    padding: 24px 0;
+  }
+  .storefront-frame {
+    min-height: calc(100vh - 48px);
+    border-radius: 18px;
+    box-shadow: 0 16px 44px rgba(10, 54, 34, 0.12);
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 360px) {
+  .storefront-hero-title {
+    font-size: 31px;
+  }
+  .storefront-product-photo {
+    width: 76px;
+    height: 76px;
+  }
+  .storefront-product-name {
+    font-size: 14px;
+  }
+  .storefront-promise {
+    font-size: 9px;
+  }
+}
