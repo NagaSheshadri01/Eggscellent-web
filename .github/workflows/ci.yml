@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test -- --run
+      - run: npm audit --audit-level=high
+
+  cron-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cron-worker/package-lock.json
+      - run: npm --prefix cron-worker ci
+      - run: npm --prefix cron-worker run typecheck
+      - run: npm --prefix cron-worker run dry-run
+
+  opennext-build:
+    runs-on: ubuntu-latest
+    needs: [web]
+    env:
+      APP_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx opennextjs-cloudflare build
+
+  # Database suites (M1.5-M1.7) will attach to a Supabase CLI job added here
+  # (supabase db reset + vitest) once those milestones land.

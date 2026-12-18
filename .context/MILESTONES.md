@@ -22,7 +22,7 @@
   - Create `src/app/layout.tsx` (`Plus Jakarta Sans` + `Inter` via `next/font/google`, `theme-color: #faf9f5`), minimal session-independent `src/app/page.tsx` storefront shell, `src/app/not-found.tsx` stealth 404 view, and `vitest.config.ts` with a smoke unit test.
   - Verify `npm run typecheck && npm run build && npm test -- --run`.
 
-- [ ] **M1.3 — Scaffold Standalone `cron-worker/`, Local Supabase Config & Ubuntu CI Workflow**
+- [x] **M1.3 — Scaffold Standalone `cron-worker/`, Local Supabase Config & Ubuntu CI Workflow**
   - Create decoupled `cron-worker/` (`package.json`, `tsconfig.json`, `wrangler.jsonc` with `*/2 * * * *`, `workers_dev: false`, `preview_urls: false`, `"keep_vars": true`, and minimal `src/index.ts` exporting `scheduled` + `WorkerEntrypoint` manual trigger stub).
   - Create `supabase/config.toml` configured for local Docker Postgres (configuring [db.seed] sql_paths = ["./migrations/lockdown.sql", "./migrations/seed.sql"] so supabase db reset runs 0001–0005, lockdown.sql, and seed.sql in order; CI runs lockdown.sql explicitly after supabase db push) and `.github/workflows/ci.yml` (Ubuntu PR gate: `typecheck`, `lint`, `vitest`, `npm audit --audit-level=high`, SQL Permission Gate, `opennextjs-cloudflare build`).
   - Verify `cron-worker/` (`npx tsc --noEmit && npx wrangler deploy --dry-run`) and root web app checks.

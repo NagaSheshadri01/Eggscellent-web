@@ -1,0 +1,14 @@
+{
+  "name": "eggscellent-cron-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "keep_vars": true,
+  "triggers": { "crons": ["*/2 * * * *"] },
+  "vars": {
+    "APP_ENV": "development",
+    "MAINTENANCE_MODE": "OFF"
+  }
+}
