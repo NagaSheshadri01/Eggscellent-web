@@ -19,10 +19,6 @@ sql_paths = ["./migrations/seed.sql", "./migrations/lockdown.sql"]
 enabled = true
 port = 54323
 
-[inbucket]
-enabled = true
-port = 54324
-
 [auth]
 enabled = true
 site_url = "http://127.0.0.1:3000"

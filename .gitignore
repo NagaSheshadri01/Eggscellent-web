@@ -11,3 +11,7 @@ next-env.d.ts
 *.tsbuildinfo
 .env*
 !.env.example
+
+# Supabase CLI local runtime
+supabase/.temp/
+supabase/.branches/
