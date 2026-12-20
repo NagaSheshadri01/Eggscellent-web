@@ -27,7 +27,7 @@
   - Create `supabase/config.toml` configured for local Docker Postgres (configuring [db.seed] sql_paths = ["./migrations/lockdown.sql", "./migrations/seed.sql"] so supabase db reset runs 0001–0005, lockdown.sql, and seed.sql in order; CI runs lockdown.sql explicitly after supabase db push) and `.github/workflows/ci.yml` (Ubuntu PR gate: `typecheck`, `lint`, `vitest`, `npm audit --audit-level=high`, SQL Permission Gate, `opennextjs-cloudflare build`).
   - Verify `cron-worker/` (`npx tsc --noEmit && npx wrangler deploy --dry-run`) and root web app checks.
 
-- [ ] **M1.4 — Reset Local Postgres, Verify 7 SQL Files, Generate DB Types & `adminClient`**
+- [x] **M1.4 — Reset Local Postgres, Verify 7 SQL Files, Generate DB Types & `adminClient`**
   - Run `supabase db reset` against Gemini's 7 SQL files (`0001_initial_schema.sql`, `0002_rpc_auth_and_catalog.sql`, `0003_rpc_quote_checkout_wallet.sql`, `0004_rpc_subscriptions_and_automation.sql`, `0005_rpc_ops_delivery_and_dpdp.sql`, `lockdown.sql`, `seed.sql`), reporting any error before patching.
   - Generate `src/shared/types/database.types.ts` via `supabase gen types typescript` and implement `src/server/supabase/adminClient.ts` (`import 'server-only'`, `service_role` HTTPS client only, zero `NEXT_PUBLIC_SUPABASE_*`).
   - Verify `npm run typecheck && npm run build`.
