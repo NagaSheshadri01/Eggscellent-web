@@ -12,7 +12,7 @@
 
 ## Active Phase: Phase 2 — Security Perimeter, Auth/2FA & Public Storefront
 
-- [ ] **M2.1 — Shared Primitives, Strict HTTP Guards & Centralized Log Redactor**
+- [x] **M2.1 — Shared Primitives, Strict HTTP Guards & Centralized Log Redactor**
   - Create `src/shared/utils/money.ts` (integer paise formatting), `src/shared/utils/istTime.ts` (IST `YYYY-MM-DD`, FY helpers), `src/shared/utils/phone.ts` (canonical `+91[6-9]\d{9}` validator/normalizer), `src/shared/schemas/auth.ts` (strict `.strict()` Zod schemas for OTP, PIN, profile patch).
   - Create `src/server/http/errors.ts` (canonical `{ error: { code, message, details? } }` JSON helper + `Cache-Control: private, no-store`), `src/server/http/request.ts` (`readBoundedBytes` streaming cap -> `413 PAYLOAD_TOO_LARGE`, Origin/Referer CSRF guard -> `403 ORIGIN_MISMATCH`), and `src/server/http/redact.ts` (strips OTPs/PINs/cookies/secrets/addresses, masks phones `+91******1234`).
   - Add unit tests covering money, IST time, phone normalization, `readBoundedBytes`, CSRF origin validation, and log redaction.
