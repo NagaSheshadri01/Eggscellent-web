@@ -8,6 +8,7 @@ export default defineConfig({
   oxc: { jsx: { runtime: "automatic" } },
   test: {
     environment: "node",
+    hookTimeout: 30_000,
     include: ["tests/**/*.test.ts"],
   },
 });

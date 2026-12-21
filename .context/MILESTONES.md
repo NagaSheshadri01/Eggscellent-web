@@ -40,7 +40,7 @@
   - Create `tests/db/suite2-concurrency.test.ts` verifying 6 parallel `Promise.all` Postgres race scenarios: (1) 10 parallel `rpc_checkout_one_time` on `one_time_stock_count = 1` (1 wins, 9 get `OUT_OF_STOCK`), (2) 9:59:59 PM `rpc_upsert_ledger_override` vs. `rpc_run_morning_cutoff_batch` per-user advisory lock, (3) concurrent cutoff batch lease race & idempotent `last_skip_date`, (4) parallel `rpc_expire_pending_pg_orders` vs. `rpc_confirm_pg_order` (single stock restore + late-payment wallet auto-credit), (5) parallel Force Reassign vs. old rider `rpc_complete_order_delivery`, (6) 10 parallel wrong PIN attempts against `rpc_claim_pin_attempt` (exact lockout at #5).
   - Verify `npx vitest run tests/db/suite2-concurrency.test.ts`.
 
-- [ ] **M1.7 — Vitest DB Suite 4: Financial, GST & DPDP SQL Matrix (PRD-183)**
+- [x] **M1.7 — Vitest DB Suite 4: Financial, GST & DPDP SQL Matrix (PRD-183)**
   - Create `tests/db/suite4-financial-dpdp.test.ts` verifying: 4-step delivery fee engine (grace buffer -> distance slabs -> MOV waiver -> Express surcharge); 4-mode (`WALLET`, `ONLINE_PG`, `PAID_OFFLINE`, `COD`) Partial OOS, sequential Partial -> Total OOS auto-promotion, Total OOS, pre-dispatch cancel (optional stock restore, zero OOS stock restore, zero 0-paise ledger rows); 4-mode `rpc_resolve_dispute` (0%, 50%, 100% deduction post-OOS); multi-wave `rpc_settle_shift_cod` (`OPEN_SHIFT_ORDERS` guard); sequential `EG/{FY}/{NNNNN}` stamping + April 1 FY rollover; late PG payment on anonymized user (`ORPHANED_PAYMENT_DELETED_USER`); and `rpc_approve_account_deletion` full PII scrub + `phone_restriction_hashes` persistence.
   - Verify `supabase db reset && npx vitest run`.
 - [ ] **M1.8 — Phase 1 No-Code Audit (Plan Mode — Playbook D)**

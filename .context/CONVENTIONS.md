@@ -159,3 +159,5 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 
 - **Cutoff batch is global:** DB tests that call `rpc_run_morning_cutoff_batch` give test users `ffffffff-ffff-4fff-bfff-*` ids and pass `p_cursor_user_id = ffffffff-ffff-4fff-bfff-000000000000`, so other local customers are never materialized.
 - **DB test hook timeout:** `npx supabase status` (run by `createPgPool`) takes ~5s; a cold run with parallel suites once exceeded Vitest's 10s hook timeout (passed on rerun).
+- **Parallel DB suites:** Assert gap-free invoice numbers only inside one transaction (the `invoice_counters` row lock blocks other suites). Keep subscribed test users below Suite 2's cutoff cursor (`dddddddd-*`).
+- **Testing `NOW()`-bound RPCs:** `search_path = ''` prevents shadowing `NOW()`; patch `pg_get_functiondef` output inside a rolled-back transaction (see Suite 4 FY rollover).

@@ -33,11 +33,7 @@ function resolve(envName: string, statusKey: string): string | undefined {
 }
 
 export function getDatabaseUrl(): string {
-  return (
-    process.env.TEST_DATABASE_URL ||
-    supabaseStatus().DB_URL ||
-    DEFAULT_DB_URL
-  );
+  return process.env.TEST_DATABASE_URL ?? DEFAULT_DB_URL;
 }
 
 function require_(value: string | undefined, name: string): string {
