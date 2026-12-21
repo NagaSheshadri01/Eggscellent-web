@@ -17,7 +17,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test -- --run
+      - run: npm run test:unit
       - run: npm audit --audit-level=high
 
   cron-worker:
@@ -35,7 +35,7 @@ jobs:
 
   opennext-build:
     runs-on: ubuntu-latest
-    needs: [web]
+    needs: [web, db-suites]
     env:
       APP_ENV: production
     steps:
@@ -47,5 +47,20 @@ jobs:
       - run: npm ci
       - run: npx opennextjs-cloudflare build
 
-  # Database suites (M1.5-M1.7) will attach to a Supabase CLI job added here
-  # (supabase db reset + vitest) once those milestones land.
+  db-suites:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: npm ci
+      - run: npx supabase start
+      - run: npx supabase db reset
+      - run: npm run test:db
+      - if: always()
+        run: npx supabase stop --no-backup

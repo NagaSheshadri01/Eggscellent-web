@@ -32,7 +32,7 @@
   - Generate `src/shared/types/database.types.ts` via `supabase gen types typescript` and implement `src/server/supabase/adminClient.ts` (`import 'server-only'`, `service_role` HTTPS client only, zero `NEXT_PUBLIC_SUPABASE_*`).
   - Verify `npm run typecheck && npm run build`.
 
-- [ ] **M1.5 — Vitest DB Suite 1: SQL Permission & `lockdown.sql` Penetration Gate (PRD-180)**
+- [x] **M1.5 — Vitest DB Suite 1: SQL Permission & `lockdown.sql` Penetration Gate (PRD-180)**
   - Create `tests/db/suite1-lockdown.test.ts` testing against local Docker Postgres: 100% of 30 `public` tables have `relrowsecurity = true`; zero `anon`/`authenticated` `SELECT`/`INSERT`/`UPDATE`/`DELETE` or `EXECUTE` access across all 30 tables, sequences (`grievance_ref_seq`), and 25 `public.rpc_*` functions; `service_role` has full access + `statement_timeout = '15s'`; every `rpc_*` declares `SECURITY INVOKER` (`prosecdef = false`) and `search_path = ''`.
   - Verify `npx vitest run tests/db/suite1-lockdown.test.ts`.
 

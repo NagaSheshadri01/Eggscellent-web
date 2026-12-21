@@ -7,7 +7,9 @@
     "build": "next build",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test": "vitest"
+    "test": "vitest",
+    "test:unit": "vitest run tests/unit",
+    "test:db": "vitest run tests/db"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.21.2",
@@ -26,10 +28,12 @@
     "@eslint/eslintrc": "^3.3.7",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "^15.5.31",
+    "pg": "^8.23.1",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
