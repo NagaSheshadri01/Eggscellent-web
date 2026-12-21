@@ -15,3 +15,6 @@ next-env.d.ts
 # Supabase CLI local runtime
 supabase/.temp/
 supabase/.branches/
+
+# Local Wrangler dev overrides
+.dev.vars*

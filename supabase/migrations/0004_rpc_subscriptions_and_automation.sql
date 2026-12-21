@@ -987,7 +987,7 @@ BEGIN
       FROM public.subscription_ledger_overrides
       WHERE subscription_id = v_sub_rec.id
         AND delivery_date = p_target_delivery_date
-        AND is_materialized = false
+      ORDER BY updated_at DESC
       LIMIT 1;
 
       IF FOUND AND v_ovr.override_type = 'SKIP'::public.override_enum THEN
@@ -1047,7 +1047,6 @@ BEGIN
         AND o.delivery_date = p_target_delivery_date
         AND o.subscription_id IS NULL
         AND o.override_type = 'ONE_TIME_ADDON'::public.override_enum
-        AND o.is_materialized = false
       ORDER BY o.variant_id ASC
     LOOP
       IF v_addon_rec.variant_id = ANY(v_seen_variants) THEN

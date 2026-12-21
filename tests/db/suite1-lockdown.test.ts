@@ -206,7 +206,7 @@ describe("3. Live penetration tests", () => {
     const { data, error } = await anon.rpc("rpc_db_hygiene_cleanup");
     expect(error?.code).toBe("42501");
     expect(data).toBeNull();
-  });
+  }, 30_000);
 });
 
 describe("4. service_role grants, timeout & live SECURITY INVOKER execution", () => {
@@ -284,5 +284,5 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
     expect(body).toBeTypeOf("object");
     expect(body).not.toBeNull();
     expect(Object.keys(body).length).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

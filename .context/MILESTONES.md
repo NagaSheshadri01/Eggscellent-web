@@ -43,5 +43,5 @@
 - [x] **M1.7 — Vitest DB Suite 4: Financial, GST & DPDP SQL Matrix (PRD-183)**
   - Create `tests/db/suite4-financial-dpdp.test.ts` verifying: 4-step delivery fee engine (grace buffer -> distance slabs -> MOV waiver -> Express surcharge); 4-mode (`WALLET`, `ONLINE_PG`, `PAID_OFFLINE`, `COD`) Partial OOS, sequential Partial -> Total OOS auto-promotion, Total OOS, pre-dispatch cancel (optional stock restore, zero OOS stock restore, zero 0-paise ledger rows); 4-mode `rpc_resolve_dispute` (0%, 50%, 100% deduction post-OOS); multi-wave `rpc_settle_shift_cod` (`OPEN_SHIFT_ORDERS` guard); sequential `EG/{FY}/{NNNNN}` stamping + April 1 FY rollover; late PG payment on anonymized user (`ORPHANED_PAYMENT_DELETED_USER`); and `rpc_approve_account_deletion` full PII scrub + `phone_restriction_hashes` persistence.
   - Verify `supabase db reset && npx vitest run`.
-- [ ] **M1.8 — Phase 1 No-Code Audit (Plan Mode — Playbook D)**
+- [x] **M1.8 — Phase 1 No-Code Audit (Plan Mode — Playbook D)**
   - Read-only Plan Mode audit verifying zero Vite leftovers, preserved visual theme tokens, zero `NEXT_PUBLIC_SUPABASE_*`, 30 tables + 25 `SECURITY INVOKER` RPCs, and 100% green Suites 1, 2 & 4 before Gemini archives Phase 1 to `.context/ARCHIVE.md` and expands Phase 2.

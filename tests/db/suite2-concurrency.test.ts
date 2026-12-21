@@ -467,4 +467,65 @@ describe("DB Suite 2: concurrency & race conditions (PRD-181)", { timeout: 60_00
     const afterExpiry = await claim();
     expect(afterExpiry).toMatchObject({ ok: true, attempts_used: 1, locked_until: null });
   });
+
+  it("7. keeps honoring a materialized SKIP when the cutoff is re-run", async () => {
+    const date = await istDate(2);
+    const variantId = await createVariant(null);
+    const { userId } = await createCustomer(100_000);
+    const subId = await createSubscription(userId, variantId, date);
+    await rpc("public.rpc_upsert_ledger_override($1::uuid, $2::date, 'SKIP', $3::uuid)", [
+      userId,
+      date,
+      subId,
+    ]);
+
+    for (let run = 0; run < 2; run++) {
+      expect((await runCutoff(date)).ok).toBe(true);
+      expect(await morningOrders(userId)).toHaveLength(0);
+      expect(await wallet(userId)).toEqual({ available: 100_000, locked: 0 });
+    }
+    expect(await txnCount(userId, "LOCK")).toBe(0);
+  });
+
+  it("8. honors materialized QTY_CHANGE and add-on overrides on a re-run after top-up", async () => {
+    const date = await istDate(2);
+    const subVariantId = await createVariant(null);
+    const addonVariantId = await createVariant(null);
+    const { userId } = await createCustomer(0);
+    const subId = await createSubscription(userId, subVariantId, date);
+    await rpc(
+      "public.rpc_upsert_ledger_override($1::uuid, $2::date, 'QTY_CHANGE', $3::uuid, NULL, 3::smallint)",
+      [userId, date, subId],
+    );
+    await rpc(
+      "public.rpc_upsert_ledger_override($1::uuid, $2::date, 'ONE_TIME_ADDON', NULL, $3::uuid, 1::smallint)",
+      [userId, date, addonVariantId],
+    );
+
+    expect((await runCutoff(date)).ok).toBe(true);
+    expect(await morningOrders(userId)).toHaveLength(0);
+    const { skips } = await one<{ skips: number }>(
+      "SELECT consecutive_skips AS skips FROM public.subscriptions WHERE id = $1",
+      [subId],
+    );
+    expect(skips).toBe(1);
+
+    await pool.query("UPDATE public.wallets SET available_balance_paise = $2 WHERE user_id = $1", [
+      userId,
+      100_000,
+    ]);
+    expect((await runCutoff(date)).ok).toBe(true);
+
+    const items = await rows<{ variant_id: string; quantity: number; total: number }>(
+      `SELECT oi.variant_id, oi.quantity::int AS quantity, o.total_amount_paise::int AS total
+         FROM public.orders o JOIN public.order_items oi ON oi.order_id = o.id
+        WHERE o.user_id = $1 AND o.order_type = 'MORNING_SUBSCRIPTION'`,
+      [userId],
+    );
+    expect(items).toHaveLength(2);
+    expect(items.find((i) => i.variant_id === subVariantId)?.quantity).toBe(3);
+    expect(items.find((i) => i.variant_id === addonVariantId)?.quantity).toBe(1);
+    const total = items[0]?.total ?? 0;
+    expect(await wallet(userId)).toEqual({ available: 100_000 - total, locked: total });
+  });
 });

@@ -161,3 +161,4 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 - **DB test hook timeout:** `npx supabase status` (run by `createPgPool`) takes ~5s; a cold run with parallel suites once exceeded Vitest's 10s hook timeout (passed on rerun).
 - **Parallel DB suites:** Assert gap-free invoice numbers only inside one transaction (the `invoice_counters` row lock blocks other suites). Keep subscribed test users below Suite 2's cutoff cursor (`dddddddd-*`).
 - **Testing `NOW()`-bound RPCs:** `search_path = ''` prevents shadowing `NOW()`; patch `pg_get_functiondef` output inside a rolled-back transaction (see Suite 4 FY rollover).
+- **Wrangler `keep_vars`:** It only preserves Dashboard variables not declared in the config; any `vars` entry still overwrites the Dashboard value on deploy. Keep runtime vars (`APP_ENV`, `MAINTENANCE_MODE`) out of both `wrangler.jsonc` files; set them in the Dashboard, or in `.dev.vars` locally.

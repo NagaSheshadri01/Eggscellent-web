@@ -9,10 +9,6 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
-  "vars": {
-    "APP_ENV": "development",
-    "MAINTENANCE_MODE": "OFF"
-  },
   "services": [
     {
       "binding": "CRON_WORKER",

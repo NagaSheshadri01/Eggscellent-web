@@ -325,6 +325,52 @@ const itemState = (orderId: string) =>
     [orderId],
   );
 
+async function createSubscriber(
+  variantId: string,
+  available = START_BALANCE,
+): Promise<Customer & { subId: string }> {
+  const customer = await createCustomer(available);
+  await pool.query("UPDATE public.users SET subscription_address_id = $2 WHERE id = $1", [
+    customer.userId,
+    customer.addressId,
+  ]);
+  const sub = await one<{ id: string }>(
+    `INSERT INTO public.subscriptions
+       (user_id, parent_product_id, variant_id, frequency, quantity, start_date)
+     VALUES ($1, $2, $3, 'DAILY', 1, $4::date) RETURNING id`,
+    [customer.userId, PARENT_PRODUCT_ID, variantId, tomorrow],
+  );
+  return { ...customer, subId: sub.id };
+}
+
+/** Calendar edit `offset` days after tomorrow, so it is always ahead of the cutoff. */
+const override = (
+  userId: string,
+  offset: number,
+  type: "SKIP" | "QTY_CHANGE" | "ONE_TIME_ADDON",
+  subId: string | null,
+  variantId: string | null,
+  quantity: number,
+) =>
+  rpc(
+    `public.rpc_upsert_ledger_override($1::uuid, $2::date + $3::int, $4::public.override_enum,
+       $5::uuid, $6::uuid, $7::smallint)`,
+    [userId, tomorrow, offset, type, subId, variantId, quantity],
+  );
+
+const overridesOf = (userId: string) =>
+  rows<{ type: string; tier: string; variant: string }>(
+    `SELECT override_type::text AS type, pricing_tier::text AS tier, variant_id AS variant
+       FROM public.subscription_ledger_overrides WHERE user_id = $1 ORDER BY delivery_date`,
+    [userId],
+  );
+
+const subscriptionState = (subId: string) =>
+  one<{ status: string; variant: string }>(
+    "SELECT status::text AS status, variant_id AS variant FROM public.subscriptions WHERE id = $1",
+    [subId],
+  );
+
 const stockOf = async (variantId: string) =>
   (
     await one<{ stock: number }>(
@@ -373,6 +419,7 @@ afterAll(async () => {
       "DELETE FROM public.subscriptions WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.user_sessions WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.pin_gate_challenges WHERE user_id = ANY($1::uuid[])",
+      "DELETE FROM public.notification_campaigns WHERE created_by = ANY($1::uuid[])",
       "DELETE FROM public.wallets WHERE user_id = ANY($1::uuid[])",
       "UPDATE public.users SET subscription_address_id = NULL WHERE id = ANY($1::uuid[])",
       "DELETE FROM public.addresses WHERE user_id = ANY($1::uuid[])",
@@ -1157,5 +1204,243 @@ describe("DB Suite 4: financial, GST, webhook & DPDP (PRD-183)", { timeout: 60_0
       phone,
       cod_blocked: true,
     });
+  });
+
+  it("8. completes a PIN login: 12h session, lockout reset, consumed gate, audit", async () => {
+    const staff = (await createUser("DELIVERY_PARTNER")).id;
+    await pool.query(
+      `UPDATE public.users
+          SET pin_failed_attempts = 4, pin_locked_until = NOW() - INTERVAL '1 minute'
+        WHERE id = $1`,
+      [staff],
+    );
+    const nonceHash = randomBytes(32).toString("hex");
+    const tokenHash = randomBytes(32).toString("hex");
+    await pool.query(
+      `INSERT INTO public.pin_gate_challenges (user_id, nonce_hash, expires_at)
+       VALUES ($1, $2, NOW() + INTERVAL '10 minutes')`,
+      [staff, nonceHash],
+    );
+    const login = (token: string) =>
+      rpc("public.rpc_complete_pin_login($1, $2, '127.0.0.1')", [nonceHash, token]);
+
+    expect(await login(tokenHash)).toMatchObject({
+      ok: true,
+      user_id: staff,
+      role: "DELIVERY_PARTNER",
+    });
+    expect(
+      await one(
+        `SELECT token_hash, EXTRACT(EPOCH FROM expires_at - last_seen_at)::int AS ttl
+           FROM public.user_sessions WHERE user_id = $1`,
+        [staff],
+      ),
+    ).toEqual({ token_hash: tokenHash, ttl: 12 * 60 * 60 });
+    expect(
+      await one(
+        `SELECT pin_failed_attempts::int AS attempts, pin_locked_until AS locked
+           FROM public.users WHERE id = $1`,
+        [staff],
+      ),
+    ).toEqual({ attempts: 0, locked: null });
+    expect(
+      await one(
+        `SELECT consumed_at IS NOT NULL AS consumed
+           FROM public.pin_gate_challenges WHERE user_id = $1`,
+        [staff],
+      ),
+    ).toEqual({ consumed: true });
+    expect(
+      await one("SELECT action FROM public.security_audit_logs WHERE actor_user_id = $1", [staff]),
+    ).toEqual({ action: "STAFF_PIN_LOGIN_SUCCESS" });
+
+    // The consumed gate cannot mint a second session.
+    expect(await login(randomBytes(32).toString("hex"))).toMatchObject({ ok: false });
+    expect(await rows("SELECT id FROM public.user_sessions WHERE user_id = $1", [staff])).toHaveLength(
+      1,
+    );
+  });
+
+  it("9. pauses, resumes and cancels a subscription with orphaned add-ons", async () => {
+    const variantId = await createVariant();
+    const addonId = await createVariant();
+    const { userId, subId } = await createSubscriber(variantId);
+    await override(userId, 1, "SKIP", subId, null, 0);
+    await override(userId, 2, "QTY_CHANGE", subId, null, 3);
+    await override(userId, 3, "ONE_TIME_ADDON", null, addonId, 1);
+    const change = (action: "PAUSE" | "RESUME" | "CANCEL", orphan: string | null = null) =>
+      rpc("public.rpc_pause_or_cancel_subscription($1::uuid, $2::uuid, $3, $4)", [
+        userId,
+        subId,
+        action,
+        orphan,
+      ]);
+
+    await expect(change("PAUSE")).rejects.toThrow(/^ORPHAN_ADDON_ACTION_REQUIRED/);
+    expect(await subscriptionState(subId)).toMatchObject({ status: "ACTIVE" });
+    expect(await overridesOf(userId)).toHaveLength(3);
+
+    expect(await change("PAUSE", "KEEP_ONE_TIME")).toMatchObject({
+      status: "PAUSED",
+      deleted_sub_overrides: 2,
+      affected_orphan_addons: 1,
+    });
+    expect(await subscriptionState(subId)).toMatchObject({ status: "PAUSED" });
+    expect(await overridesOf(userId)).toEqual([
+      { type: "ONE_TIME_ADDON", tier: "ONE_TIME", variant: addonId },
+    ]);
+
+    expect(await change("RESUME")).toMatchObject({ status: "ACTIVE" });
+    expect(await subscriptionState(subId)).toMatchObject({ status: "ACTIVE" });
+
+    expect(await change("CANCEL", "CANCEL")).toMatchObject({
+      status: "CANCELLED",
+      affected_orphan_addons: 1,
+    });
+    expect(await subscriptionState(subId)).toMatchObject({ status: "CANCELLED" });
+    expect(await overridesOf(userId)).toEqual([]);
+  });
+
+  it("10. moves the subscription address only to a serviceable flat", async () => {
+    const { userId } = await createSubscriber(await createVariant());
+    const addAddress = async (serviceable: boolean) =>
+      (
+        await one<{ id: string }>(
+          `INSERT INTO public.addresses
+             (user_id, recipient_name, flat_floor, building_street, pincode, lat, lng,
+              distance_km, is_serviceable)
+           VALUES ($1, 'Suite4 Test', 'Flat 505', 'Other Street', '500010', 17.516, 78.495, 2.5, $2)
+           RETURNING id`,
+          [userId, serviceable],
+        )
+      ).id;
+    const second = await addAddress(true);
+    const outside = await addAddress(false);
+    const move = (addressId: string) =>
+      rpc("public.rpc_update_subscription_address($1::uuid, $2::uuid)", [userId, addressId]);
+    const current = () =>
+      one("SELECT subscription_address_id AS id FROM public.users WHERE id = $1", [userId]);
+
+    expect(await move(second)).toMatchObject({ ok: true, subscription_address_id: second });
+    expect(await current()).toEqual({ id: second });
+    await expect(move(outside)).rejects.toThrow(/^OUT_OF_SERVICE_AREA/);
+    expect(await current()).toEqual({ id: second });
+  });
+
+  it("11. adjusts a wallet once per key and never debits locked funds", async () => {
+    const { userId } = await createCustomer(1_000, 500);
+    const adjust = (direction: "CREDIT" | "DEBIT", amount: number, key: string) =>
+      rpc(
+        `public.rpc_admin_adjust_wallet($1::uuid, $2::uuid, $3, $4::bigint, 'Suite4 adjust', $5)`,
+        [admin, userId, direction, amount, key],
+      );
+    const creditKey = `suite4-credit-${randomUUID()}`;
+
+    expect(await adjust("CREDIT", 2_000, creditKey)).toMatchObject({ idempotent_replay: false });
+    expect(await adjust("DEBIT", 500, `suite4-debit-${randomUUID()}`)).toMatchObject({
+      idempotent_replay: false,
+    });
+    expect(await adjust("CREDIT", 2_000, creditKey)).toMatchObject({ idempotent_replay: true });
+    expect(await wallet(userId)).toEqual({ available: 2_500, locked: 500 });
+
+    // 2,600 is covered by available + locked (3,000) but not by available alone.
+    await expect(adjust("DEBIT", 2_600, `suite4-over-${randomUUID()}`)).rejects.toThrow(
+      /^INSUFFICIENT_WALLET_BALANCE/,
+    );
+    expect(await wallet(userId)).toEqual({ available: 2_500, locked: 500 });
+    expect(await ledger(userId)).toEqual(
+      expectedLedger(["ADMIN_CREDIT", 2_000], ["ADMIN_DEBIT", 500]),
+    );
+    expect(
+      await rows(
+        `SELECT action FROM public.security_audit_logs
+          WHERE actor_user_id = $1 AND target_id = $2 ORDER BY action`,
+        [admin, userId],
+      ),
+    ).toEqual([{ action: "WALLET_ADMIN_CREDIT" }, { action: "WALLET_ADMIN_DEBIT" }]);
+  });
+
+  it("12. archives a subscribed variant only with a clean migration", async () => {
+    const source = await createVariant();
+    const target = await createVariant();
+    const subscriber = await createSubscriber(source);
+    const addonBuyer = await createSubscriber(await createVariant());
+    await override(subscriber.userId, 1, "SKIP", subscriber.subId, null, 0);
+    await override(subscriber.userId, 2, "QTY_CHANGE", subscriber.subId, null, 2);
+    await override(addonBuyer.userId, 1, "ONE_TIME_ADDON", null, source, 1);
+    const archive = (migrateTo: string | null) =>
+      rpc("public.rpc_archive_variant_with_migration($1::uuid, $2::uuid, $3::uuid)", [
+        admin,
+        source,
+        migrateTo,
+      ]);
+    const isArchived = () =>
+      one("SELECT is_archived FROM public.product_variants WHERE id = $1", [source]);
+
+    await expect(archive(null)).rejects.toThrow(/^MIGRATION_REQUIRED/);
+    expect(await isArchived()).toEqual({ is_archived: false });
+
+    expect(await archive(target)).toMatchObject({
+      ok: true,
+      migrated_subscriptions: 1,
+      migrated_overrides: 3,
+    });
+    expect(await isArchived()).toEqual({ is_archived: true });
+    expect(await subscriptionState(subscriber.subId)).toEqual({
+      status: "ACTIVE",
+      variant: target,
+    });
+    expect((await overridesOf(subscriber.userId)).map((o) => o.variant)).toEqual([target, target]);
+    expect((await overridesOf(addonBuyer.userId)).map((o) => o.variant)).toEqual([target]);
+  });
+
+  it("13. fans out a campaign, sending WhatsApp only to opted-in live customers", async () => {
+    // The variant filter keeps the audience to this test's own subscribers.
+    const variantId = await createVariant();
+    const optedIn = (await createSubscriber(variantId)).userId;
+    const optedOut = (await createSubscriber(variantId)).userId;
+    const anonymized = (await createSubscriber(variantId)).userId;
+    await pool.query(
+      "UPDATE public.users SET marketing_whatsapp_opt_in = true WHERE id = ANY($1::uuid[])",
+      [[optedIn, anonymized]],
+    );
+    await pool.query("UPDATE public.users SET anonymized_at = NOW() WHERE id = $1", [anonymized]);
+    const campaign = await one<{ id: string }>(
+      `INSERT INTO public.notification_campaigns
+         (name, channel, template_name, message_body, filter_json, schedule_type, created_by)
+       VALUES ('Suite4 Campaign', 'BOTH', 'suite4_template', 'Suite4 body', $1::jsonb,
+               'INSTANT', $2)
+       RETURNING id`,
+      [JSON.stringify({ variant_id: variantId }), admin],
+    );
+    const fanout = () =>
+      rpc("public.rpc_fanout_campaign($1::uuid, $2::uuid)", [campaign.id, admin]);
+
+    expect(await fanout()).toMatchObject({
+      already_ran_today: false,
+      in_app_inserted: 2,
+      outbox_inserted: 1,
+    });
+    const audience = [optedIn, optedOut, anonymized];
+    const inApp = await rows<{ user_id: string }>(
+      "SELECT user_id FROM public.user_notifications WHERE user_id = ANY($1::uuid[])",
+      [audience],
+    );
+    expect(inApp.map((r) => r.user_id).sort()).toEqual([optedIn, optedOut].sort());
+    expect(
+      await rows(
+        "SELECT user_id FROM public.notification_outbox WHERE user_id = ANY($1::uuid[])",
+        [audience],
+      ),
+    ).toEqual([{ user_id: optedIn }]);
+    expect(
+      await one(
+        `SELECT last_run_ist_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS stamped,
+                is_enabled
+           FROM public.notification_campaigns WHERE id = $1`,
+        [campaign.id],
+      ),
+    ).toEqual({ stamped: true, is_enabled: false });
+    expect(await fanout()).toMatchObject({ already_ran_today: true, outbox_inserted: 0 });
   });
 });
