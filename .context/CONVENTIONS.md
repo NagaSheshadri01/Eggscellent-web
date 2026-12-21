@@ -156,3 +156,6 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 - **Local Supabase:** Runs via `npx supabase` CLI v3 (3.x) with no `[inbucket]` block in `supabase/config.toml` (deprecated). `supabase db reset` logs "Skipping migration seed.sql/lockdown.sql" (non-timestamped names) but still applies them via `[db.seed] sql_paths` (seed first, lockdown last) — this is expected, not a failure. `supabase gen types typescript > file` via Git Bash yields UTF-8 without BOM.
 - **Role GUCs vs `SET ROLE`:** `ALTER ROLE service_role SET statement_timeout` applies only at login; `SET LOCAL ROLE service_role` still shows `0`. Tests assert `pg_roles.rolconfig` contains `statement_timeout=15s` instead.
 - **tsconfig strictness in tests:** `tests/**` is type-checked by `next build`; `noUncheckedIndexedAccess` requires `rows[0]?.x` and guarded regex-group indexing.
+
+- **Cutoff batch is global:** DB tests that call `rpc_run_morning_cutoff_batch` give test users `ffffffff-ffff-4fff-bfff-*` ids and pass `p_cursor_user_id = ffffffff-ffff-4fff-bfff-000000000000`, so other local customers are never materialized.
+- **DB test hook timeout:** `npx supabase status` (run by `createPgPool`) takes ~5s; a cold run with parallel suites once exceeded Vitest's 10s hook timeout (passed on rerun).

@@ -55,8 +55,28 @@ export function getServiceRoleKey(): string {
   return require_(resolve("SERVICE_ROLE_KEY", "SERVICE_ROLE_KEY"), "SERVICE_ROLE_KEY");
 }
 
-export function createPgPool(): Pool {
-  return new Pool({ connectionString: getDatabaseUrl(), max: 4 });
+export function createPgPool(max = 4): Pool {
+  return new Pool({ connectionString: getDatabaseUrl(), max, idleTimeoutMillis: 0 });
+}
+
+/** BEGIN; SET LOCAL ROLE service_role; fn(client); COMMIT (ROLLBACK on error). */
+export async function withServiceRoleCommit<T>(
+  pool: Pool,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL ROLE service_role");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 const clientOptions = { auth: { persistSession: false, autoRefreshToken: false } } as const;

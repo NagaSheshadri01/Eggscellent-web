@@ -36,7 +36,7 @@
   - Create `tests/db/suite1-lockdown.test.ts` testing against local Docker Postgres: 100% of 30 `public` tables have `relrowsecurity = true`; zero `anon`/`authenticated` `SELECT`/`INSERT`/`UPDATE`/`DELETE` or `EXECUTE` access across all 30 tables, sequences (`grievance_ref_seq`), and 25 `public.rpc_*` functions; `service_role` has full access + `statement_timeout = '15s'`; every `rpc_*` declares `SECURITY INVOKER` (`prosecdef = false`) and `search_path = ''`.
   - Verify `npx vitest run tests/db/suite1-lockdown.test.ts`.
 
-- [ ] **M1.6 — Vitest DB Suite 2: `Promise.all` Concurrency & Race-Condition Matrix (PRD-181)**
+- [x] **M1.6 — Vitest DB Suite 2: `Promise.all` Concurrency & Race-Condition Matrix (PRD-181)**
   - Create `tests/db/suite2-concurrency.test.ts` verifying 6 parallel `Promise.all` Postgres race scenarios: (1) 10 parallel `rpc_checkout_one_time` on `one_time_stock_count = 1` (1 wins, 9 get `OUT_OF_STOCK`), (2) 9:59:59 PM `rpc_upsert_ledger_override` vs. `rpc_run_morning_cutoff_batch` per-user advisory lock, (3) concurrent cutoff batch lease race & idempotent `last_skip_date`, (4) parallel `rpc_expire_pending_pg_orders` vs. `rpc_confirm_pg_order` (single stock restore + late-payment wallet auto-credit), (5) parallel Force Reassign vs. old rider `rpc_complete_order_delivery`, (6) 10 parallel wrong PIN attempts against `rpc_claim_pin_attempt` (exact lockout at #5).
   - Verify `npx vitest run tests/db/suite2-concurrency.test.ts`.
 
