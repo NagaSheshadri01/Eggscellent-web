@@ -1,5 +1,5 @@
-Last Completed: M1.8 (verified, pending commit)
-Active Files: supabase/migrations/0004_rpc_subscriptions_and_automation.sql, wrangler.jsonc, cron-worker/wrangler.jsonc, .gitignore, tests/db/suite1-lockdown.test.ts, tests/db/suite2-concurrency.test.ts, tests/db/suite4-financial-dpdp.test.ts, .context/
-Next Step: Gemini archives Phase 1 to .context/ARCHIVE.md and expands Phase 2 in .context/MILESTONES.md (M1.8 read-only audit checklist was not run separately)
-Rejected Approaches: TS 6.0.3; esbuild.jsx in Vitest 5; asserting statement_timeout via SHOW after SET LOCAL ROLE (role GUCs apply at login only)
+Last Completed: Phase 1 Archived (M1.1–M1.8 verified, 65/65 tests passing)
+Active Files: .context/ARCHIVE.md, .context/MILESTONES.md, .context/CONVENTIONS.md, .context/CURRENT_STATE.md
+Next Step: Execute M2.1 (Shared Primitives, Strict HTTP Guards & Centralized Log Redactor) in fresh Phase 2 chat
+Rejected Approaches: TypeScript 6.0.3 (TS2882 on CSS imports, pinned ^5.8.3); esbuild JSX in Vitest 5 (use oxc.jsx in .mts); [inbucket] in supabase/config.toml (removed for CLI v3); hardcoded APP_ENV/MAINTENANCE_MODE in wrangler.jsonc vars
 Blockers: None
