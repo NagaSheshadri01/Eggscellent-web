@@ -1,5 +1,5 @@
-Last Completed: M2.8 (verified, pending commit)
-Active Files: src/components/storefront/SafeMarkdown.tsx, src/app/(storefront)/policies/[slug]/page.tsx, src/app/(storefront)/login/page.tsx, src/components/auth/{OtpLoginForm,PinGateForm}.tsx, tests/unit/m28-policies-and-auth-ui.test.tsx, .context/MILESTONES.md
-Next Step: M2.9 (delete public/manus-routes.json + Suite 3 tests/security/suite3-app-security.test.ts)
-Rejected Approaches: Calling useRouter inside SSR-tested sub-components (throws without App Router context) — UnbundledConsentStep takes an onDone callback instead
+Last Completed: M2.9 (verified, pending commit)
+Active Files: tests/security/suite3-app-security.test.ts, package.json, .github/workflows/ci.yml, public/manus-routes.json (deleted), .context/MILESTONES.md
+Next Step: M2.10 (Phase 2 read-only no-code audit, Playbook D, + P0/P1 remediation)
+Rejected Approaches: None
 Blockers: None

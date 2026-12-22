@@ -46,7 +46,7 @@
   - Create `src/components/storefront/SafeMarkdown.tsx` (strict Markdown rendering with raw HTML disabled / `rehype-raw` off and links strictly limited to `https:`, `mailto:`, `tel:`) and `src/app/(storefront)/policies/[slug]/page.tsx` (100% session-independent SSR for all 6 seeded policy slugs).
   - Create `src/app/(storefront)/login/page.tsx` and `src/components/auth/{OtpLoginForm,PinGateForm}.tsx` with separate unbundled Terms/Privacy checkbox, unchecked-by-default WhatsApp Promo opt-in, dev OTP display strictly in development, and 6-digit PIN gate with lockout countdown handling.
 
-- [ ] **M2.9 — Vitest Security Suite 3 (PRD-182) & Prototype Leftover Cleanup**
+- [x] **M2.9 — Vitest Security Suite 3 (PRD-182) & Prototype Leftover Cleanup**
   - Delete leftover `public/manus-routes.json`.
   - Create `tests/security/suite3-app-security.test.ts` covering Phase 2 PRD-182 security gates: Stealth 404 on `/admin` & `/delivery` (unauthenticated & `CUSTOMER`), pre-PIN staff blocked from protected APIs, missing/forged `Origin` -> `403 ORIGIN_MISMATCH`, chunked 2 MB body -> `413 PAYLOAD_TOO_LARGE`, mass-assignment `{ role: "SUPER_ADMIN" }` rejected on `PATCH /api/me`, deactivated staff cookie rejected + `Max-Age=0`, `<script>`/raw HTML stripped in `SafeMarkdown`, `ENABLE_MOCK_OTP=true` hard-throw outside `development`, 3-state `MAINTENANCE_MODE` matrix, and zero `NEXT_PUBLIC_SUPABASE_*` in `src/`.
   - Wire `test:security` into `package.json` and `.github/workflows/ci.yml` so CI runs unit + security + DB suites cleanly.
