@@ -1,8 +1,8 @@
 # eggscellent-web — Master Roadmap & Active Phase Milestones
 
 ## 6-Phase Roadmap Summary
-- [x] **Phase 1: Infra & Verified SQL Spine** — Replaced Vite prototype with Next.js 15 + Cloudflare/OpenNext + `cron-worker/` + Ubuntu CI (preserving visual theme & `public/assets/*`), verified 30 tables + 25 `public.rpc_*` + `lockdown.sql` + `seed.sql`, generated `database.types.ts`, implemented `adminClient.ts`, and passed Vitest DB Suites 1, 2 & 4 + Playbook D Audit (65/65 tests).
-- [ ] **Phase 2: Security Perimeter, Auth/2FA & Public Storefront** — Shared utils/strict Zod/CSRF/byte caps/error envelope, opaque sessions (`__Host-`/dev cookies), OTP + Turnstile dev, 2FA PIN (AES-256-GCM AAD) + `bootstrap-super-admin.ts`, Edge `middleware.ts` Stealth 404 + 3-state `MAINTENANCE_MODE`, `React.cache()` `requireRole`, `GET /api/catalog`, `GET/PATCH /api/me`, public SSR storefront + 9-item Legal Metrology accordion + 6 sanitized CMS policy pages + Login/PIN UI. Pass Suite 3 & Audit.
+- [x] **Phase 1: Infra & Verified SQL Spine** — Replace Vite prototype with Next.js 15 + Cloudflare/OpenNext + `cron-worker/` + Ubuntu CI (preserving visual theme & `public/assets/*`), apply 30 tables + 25 `public.rpc_*` + `lockdown.sql` + `seed.sql`, generate `database.types.ts`, pass Vitest DB Suites 1, 2 & 4. *(Archived in `.context/ARCHIVE.md`)*
+- [x] **Phase 2: Security Perimeter, Auth/2FA & Public Storefront** — `adminClient`, opaque sessions, `__Host-`/dev cookies, OTP + Turnstile dev, 2FA PIN (AES-GCM AAD), Edge `middleware.ts` Stealth 404 + `MAINTENANCE_MODE`, `requireRole`, CSRF, `GET /api/catalog`, `GET/PATCH /api/me`, public SSR storefront + Legal Metrology accordion + 6 CMS policy pages. Pass Suite 3. *(Archived in `.context/ARCHIVE.md`)*
 - [ ] **Phase 3: Customer Commerce, Wallet & Subscriptions** — Saved addresses + MapLibre + server `@turf/*` geo-fence, `/api/cart/quote`, `/api/checkout/one-time` (stub PG), Wallet + top-ups, Direct Subscribe + Calendar Ledger + Orphaned Add-On modal, Order History + `@media print` Bill of Supply, In-App Notifications, DPDP deletion request/cancel.
 - [ ] **Phase 4: Delivery Portal, Daily Dispatch & GST/ITR-4** — Mobile `/delivery` shift/POD/complete/fail portal, `/admin/orders` 7 Tabs + All Orders Search + SQL Packing Summary + Assign/Force Reassign + Manual Orders + 4-mode OOS/Cancel/Disputes + Manual Wallet + Multi-Wave Shift COD + 4-line GST/ITR-4 card + 14-col GSTR-1 CSV + Shift Sheet.
 - [ ] **Phase 5: Admin Config, Standalone Cron & Staging** — Catalog CRUD + WebP upload + archive/migrate, Service Zones re-eval, Slots/Fees/CMS/Append-only Legal Profiles, Staff CRUD + audited `/reveal-pin`, Deletion queue, Campaigns, 7-job Automation Panel, decoupled `cron-worker/`, Sentry + daily `pg_dump`/age backup, Staging deploy & Playwright E2E (Suites 1–5).
@@ -10,46 +10,55 @@
 
 ---
 
-## Active Phase: Phase 2 — Security Perimeter, Auth/2FA & Public Storefront
+## Active Phase: Phase 3 — Customer Commerce, Wallet & Subscriptions
 
-- [x] **M2.1 — Shared Primitives, Strict HTTP Guards & Centralized Log Redactor**
-  - Create `src/shared/utils/money.ts` (integer paise formatting), `src/shared/utils/istTime.ts` (IST `YYYY-MM-DD`, FY helpers), `src/shared/utils/phone.ts` (canonical `+91[6-9]\d{9}` validator/normalizer), `src/shared/schemas/auth.ts` (strict `.strict()` Zod schemas for OTP, PIN, profile patch).
-  - Create `src/server/http/errors.ts` (canonical `{ error: { code, message, details? } }` JSON helper + `Cache-Control: private, no-store`), `src/server/http/request.ts` (`readBoundedBytes` streaming cap -> `413 PAYLOAD_TOO_LARGE`, Origin/Referer CSRF guard -> `403 ORIGIN_MISMATCH`), and `src/server/http/redact.ts` (strips OTPs/PINs/cookies/secrets/addresses, masks phones `+91******1234`).
-  - Add unit tests covering money, IST time, phone normalization, `readBoundedBytes`, CSRF origin validation, and log redaction.
+- [ ] **M3.1 — Commerce Zod Schemas, Server `@turf/*` Geo-Fence Service & `StubPaymentGateway` Adapter**
+  - Install modular `@turf/boolean-point-in-polygon`, `@turf/distance`, and `maplibre-gl` cleanly in `package.json`.
+  - Create `src/shared/schemas/commerce.ts` (strict `.strict()` Zod schemas for addresses, cart quote, one-time checkout, wallet top-up, subscriptions CRUD/address, ledger overrides, notifications, and account deletion request).
+  - Create `src/server/domain/geo.service.ts` (`import 'server-only'`, validates point-in-polygon against active `service_zones` and computes hub `distance_km` via `@turf/*`, zero PostGIS) and `src/server/integrations/payment.adapter.ts` (`IPaymentGateway` + `StubPaymentGateway` for Phases 1–4).
+  - Add unit tests covering `@turf/*` geo-fencing, `StubPaymentGateway`, and strict commerce schemas.
 
-- [x] **M2.2 — Opaque Sessions, AAD-Bound PIN Crypto, `requireRole` & Super Admin Bootstrap**
-  - Create `src/server/auth/pinCrypto.ts` (WebCrypto AES-256-GCM `v1:<iv>:<ciphertext>` with `user_id` AAD + portable constant-time comparison helper).
-  - Create `src/server/auth/sessions.ts` (32-byte CSPRNG opaque token, SHA-256 `token_hash`, `__Host-eg_session`/`__Host-eg_pin_gate` vs dev `eg_session`/`eg_pin_gate` cookies, Customer 7d/30d & Staff 4h/12h TTLs, throttled `last_seen_at`, `Max-Age=0` cookie clearing on invalid/revoked sessions).
-  - Create `src/server/auth/guards.ts` (`React.cache()`-memoized `requireRole(allowedRoles)` for RSC layouts/pages calling `notFound()` + API Route Handler variant returning `401`/`403`), `src/server/integrations/messaging.adapter.ts` (`IMessagingProvider` + typed dev stub), and `scripts/bootstrap-super-admin.ts` (one-time CLI to seed initial `SUPER_ADMIN` with encrypted PIN).
-  - Add unit tests for AES-256-GCM round-trip + cross-user AAD tamper rejection + constant-time comparison.
+- [ ] **M3.2 — Customer Address Book APIs (`/api/addresses*`) & Client MapLibre Pin Picker UI (`/addresses`)**
+  - Create `GET/POST /api/addresses` and `PATCH/DELETE /api/addresses/[id]` (CUSTOMER only, CSRF, 4 KB cap, max 5 active addresses, server `@turf/*` validation -> `422 OUT_OF_SERVICE_ZONE`, single default toggle, soft-delete blocked with `409 ADDRESS_IN_USE_BY_SUBSCRIPTION` when used as active subscription flat, strict `user_id` ownership -> 404).
+  - Create client-only `src/components/map/AddressPinPicker.tsx` (`ssr: false`, MapLibre GL JS with OpenFreeMap primary tiles, 4s automatic failover to OSM/CARTO raster tiles, and prominent "Use My Current GPS Location" button), `src/components/storefront/AddressBookClient.tsx`, and `src/app/(storefront)/addresses/page.tsx`.
+  - Add unit tests covering address CRUD, 5-address cap, 422 out-of-zone, 409 subscription flat block, and IDOR 404.
 
-- [x] **M2.3 — Auth API Route Handlers (OTP Request/Verify, 2FA PIN Verify & Logout)**
-  - Create `src/server/auth/otp.service.ts` (synchronous OTP only, Turnstile verify with dev bypass, hard-throw if `ENABLE_MOCK_OTP === 'true'` outside `APP_ENV === 'development'`, `OTP_PEPPER` HMAC hashing, `PHONE_RESTRICTION_HMAC_KEY` derivation).
-  - Create `POST /api/auth/otp/request` (2 KB cap, identical 200 OK anti-enumeration envelope, `dev_otp` strictly in `development`), `POST /api/auth/otp/verify` (2 KB cap, clears prior cookie, mints Customer session OR 5-min single-use PIN gate challenge for Staff/Admin/Rider), `POST /api/auth/pin/verify` (1 KB cap, claim-first `rpc_claim_pin_attempt` -> AAD decrypt + constant-time verify -> `rpc_complete_pin_login`), and `POST /api/auth/logout` (single/all devices + `Max-Age=0`).
+- [ ] **M3.3 — Delivery Slots, Authoritative Cart Quote & One-Time Checkout APIs (`/api/slots`, `/api/cart/quote`, `/api/checkout/one-time`)**
+  - Create `GET /api/slots` (active `ONE_TIME` and `MORNING_SUB` delivery slots + cutoff metadata), `POST /api/cart/quote` (CUSTOMER, invokes `rpc_calculate_order_quote` — zero duplicated fee/tax formulas in TypeScript), and `POST /api/checkout/one-time` (CUSTOMER, CSRF, 16 KB cap, checks deletion freeze, invokes `rpc_checkout_one_time` + `StubPaymentGateway` for `ONLINE_PG`, with dev/staging stub payment confirmation).
+  - Add unit tests covering quote passthrough and checkout error mappings (`409 PRICE_CHANGED`, `409 OUT_OF_STOCK`, `403 COD_BLOCKED`, `409 COD_LIMIT_REACHED`, `422 COD_MAX_EXCEEDED`, `409 PENDING_PG_LIMIT`, `402 INSUFFICIENT_WALLET_BALANCE`).
 
-- [x] **M2.4 — Edge `src/middleware.ts` (Stealth 404 + 3-State `MAINTENANCE_MODE`) & Portal Skeletons**
-  - Create Edge-runtime `src/middleware.ts` enforcing: (1) 0 ms cookie-presence Stealth HTTP 404 on `/admin/*` and `/delivery/*` (zero DB calls, zero redirect hints), and (2) dynamic `getCloudflareContext().env.MAINTENANCE_MODE` (`OFF` | `STOREFRONT` | `FULL`) matrix across storefront, portals, and `/api/webhooks/*` returning `503 MAINTENANCE_MODE`.
-  - Create isolated skeleton layouts and landing pages (`src/app/admin/layout.tsx`, `src/app/admin/page.tsx`, `src/app/delivery/layout.tsx`, `src/app/delivery/page.tsx`) invoking `requireRole()` on line 1 of both layout and page, plus branded maintenance view.
+- [ ] **M3.4 — Client Cart Store, PDP CTAs & One-Time Checkout UI (`/checkout`)**
+  - Create `src/components/storefront/CartProvider.tsx` (`localStorage`-persisted `{ variant_id, quantity }` cart, wired into `(storefront)/layout.tsx` and `StorefrontHeader.tsx` cart badge) and wire "Add to Cart" / "Subscribe" CTAs into `VariantSelector.tsx`.
+  - Create `src/app/(storefront)/checkout/page.tsx` and `src/components/storefront/CheckoutClient.tsx`: saved address picker, IST date picker (`today..today+7`), One-Time slot picker (Standard + Express), handover mode, live `/api/cart/quote` breakdown, payment mode (`WALLET`/`COD`/`ONLINE_PG`), upfront Doorstep Rejection Disclosure banner from `cms_banners`, first-time DPDP unbundled consent gate if `terms_accepted_at IS NULL`, and idempotent checkout submission.
+  - Add unit tests for cart persistence and checkout disclosure/quote rendering.
 
-- [x] **M2.5 — Public Edge-Cached Catalog API (`GET /api/catalog`) & Session Profile API (`GET/PATCH /api/me`)**
-  - Create `src/server/domain/catalog.service.ts` and `GET /api/catalog` (`?category=` filter, strictly strips `batch_number` & `compliance_notes`, sets `Cache-Control: public, s-maxage=60, stale-while-revalidate=300` and zero `Set-Cookie`).
-  - Create `GET /api/me` (public/optional session returning `{ authenticated, user?, wallet_summary?, unread_notifications? }` with `Cache-Control: private, no-store`) and `PATCH /api/me` (`CUSTOMER` only, 2 KB cap, strict Zod `.strict()` allowing only `full_name`, `accept_terms`, `marketing_whatsapp_opt_in`; logs every opt-in toggle to `security_audit_logs`; rejects mass-assignment fields like `role`).
+- [ ] **M3.5 — Closed-Loop Wallet API (`/api/wallet`, `/api/wallet/topup`) & Wallet Dashboard UI (`/wallet`)**
+  - Create `GET /api/wallet` (CUSTOMER, `available_balance_paise` + `locked_balance_paise`, paginated `wallet_transactions` default 25 / max 100, `Cache-Control: private, no-store`) and `POST /api/wallet/topup` (CUSTOMER, CSRF, checks deletion freeze and `global_max_wallet_balance` including pending top-ups -> `422 CAP_EXCEEDED`, inserts `PENDING` `wallet_topups`, invokes `StubPaymentGateway` and settles via `rpc_confirm_pg_order` in dev/staging stub mode).
+  - Create `src/app/(storefront)/wallet/page.tsx` and `src/components/storefront/WalletClient.tsx` displaying spendable vs. locked escrow balances, top-up flow, non-withdrawable notice, and IST double-entry ledger.
+  - Add unit tests for pagination bounds, `422 CAP_EXCEEDED`, deletion freeze, and stub top-up confirmation.
 
-- [x] **M2.6 — Public SSR Storefront Layout, Header/Footer & Home Catalog (`/`)**
-  - Create `src/app/(storefront)/layout.tsx` and `src/components/storefront/{StorefrontHeader,StorefrontFooter,ProductCard}.tsx` using the locked cream/forest/gold mobile-first frame: client-side `/api/me` hydration in header, active `store_legal_profiles` 14-digit FSSAI + Sahasra Group details + 6 policy links in footer (zero cookie banner), factual egg-only cards with statutory MRP + everyday Selling Price (zero "Sale"/"% Off" badges) and local `/assets/*` images.
-  - Upgrade `src/app/(storefront)/page.tsx` (removing root `src/app/page.tsx` conflict) to render 100% session-independent SSR catalog + CMS banners.
+- [ ] **M3.6 — Direct Subscriptions, Canonical Address & Calendar Ledger APIs (`/api/subscriptions*`)**
+  - Create `GET/POST /api/subscriptions` (lists active/paused plans + canonical address + next-day wallet sufficiency; creates subscription enforcing 1-per-parent `409 DUPLICATE_SUBSCRIPTION`, `allow_subscription`, `subscription_in_stock`, serviceable flat, deletion freeze), `PATCH /api/subscriptions/[id]` (invokes `rpc_pause_or_cancel_subscription` with `orphan_addon_action: 'CANCEL' | 'KEEP_ONE_TIME'`, IDOR 404), and `PUT /api/subscriptions/address` (invokes `rpc_update_subscription_address`).
+  - Create `GET/PUT /api/subscriptions/ledger` (projects upcoming morning deliveries + `automation_schedules.run_time_ist` cutoff + wallet sufficiency; mutates via `rpc_upsert_ledger_override` enforcing `423 CUTOFF_PASSED` on D+1 post-cutoff and rejecting same-variant `ONE_TIME_ADDON`).
+  - Add unit tests for subscription lifecycle, orphaned add-on branching, ledger cutoff lock, and IDOR isolation.
 
-- [x] **M2.7 — Product Detail Page (`/products/[slug]`) & 9-Item Legal Metrology / FSSAI Accordion**
-  - Create `src/app/(storefront)/products/[slug]/page.tsx` (100% session-independent SSR, `notFound()` on unknown/inactive slug), `src/components/storefront/VariantSelector.tsx`, and `src/components/storefront/LegalMetrologyAccordion.tsx` displaying all 9 mandatory PRD-015 statutory declarations (standard Indian Non-Veg brown-dot-in-square symbol, MRP incl. taxes, Net Quantity, Shelf Life, Storage Instructions, Packer Name & Address, Country of Origin, Consumer Care + Grievance Officer link, and 14-digit FSSAI No.).
+- [ ] **M3.7 — Direct Subscribe, Subscription Manager, Orphaned Add-On Modal & Calendar Ledger UI (`/subscriptions`, `/subscriptions/calendar`)**
+  - Create `src/components/storefront/DirectSubscribeDrawer.tsx` (wired from PDP `VariantSelector`), `src/app/(storefront)/subscriptions/page.tsx`, and `src/components/storefront/SubscriptionsClient.tsx` (active/paused plans, Type 1 low-balance warning banner, canonical flat switcher, pause/resume/cancel with Orphaned Add-On modal disclosing One-Time item price + Subscription delivery fee).
+  - Create `src/app/(storefront)/subscriptions/calendar/page.tsx` and `src/components/storefront/CalendarLedgerClient.tsx` (scrolling D+1+ calendar, live IST cutoff countdown from `run_time_ist`, SKIP / QTY_CHANGE / ONE_TIME_ADDON picker hiding already-scheduled variants on that date).
+  - Add component unit tests for Orphaned Add-On modal, Type 1 low-balance banner, and Add-On picker duplicate-variant filtering.
 
-- [x] **M2.8 — Sanitized 6 CMS Legal Policy Pages (`/policies/[slug]`) & Login / 2FA PIN UI**
-  - Create `src/components/storefront/SafeMarkdown.tsx` (strict Markdown rendering with raw HTML disabled / `rehype-raw` off and links strictly limited to `https:`, `mailto:`, `tel:`) and `src/app/(storefront)/policies/[slug]/page.tsx` (100% session-independent SSR for all 6 seeded policy slugs).
-  - Create `src/app/(storefront)/login/page.tsx` and `src/components/auth/{OtpLoginForm,PinGateForm}.tsx` with separate unbundled Terms/Privacy checkbox, unchecked-by-default WhatsApp Promo opt-in, dev OTP display strictly in development, and 6-digit PIN gate with lockout countdown handling.
+- [ ] **M3.8 — Customer Order History, 5-Min Signed POD URL & `@media print` HTML Bill of Supply (`/api/orders/*`, `/orders`, `/orders/[id]/bill`)**
+  - Create `GET /api/orders` (CUSTOMER, paginated 25/100, strict `user_id` scoping), `GET /api/orders/[id]/bill` (strict ownership 404, `409 BILL_NOT_AVAILABLE` pre-DELIVERED or null `invoice_number`, joins frozen `store_legal_profile_id` + `order_items` omitting 0-net-qty lines), and `GET /api/orders/[id]/pod` (strict ownership 404, 5-min signed URL from Supabase Storage when `pod_storage_path` is present and not purged).
+  - Create `src/app/(storefront)/orders/page.tsx`, `src/components/storefront/OrdersClient.tsx`, and `src/app/(storefront)/orders/[id]/bill/page.tsx` (A4/thermal `@media print` HTML Bill of Supply with 0 server PDF bytes, frozen legal header, GSTIN, 14-digit FSSAI, Place of Supply `36-Telangana`, HSN `0407`, net delivered quantities, and Print/Save button).
+  - Add unit tests for IDOR 404, `409 BILL_NOT_AVAILABLE`, post-OOS net-qty filtering, and Bill of Supply markup.
 
-- [x] **M2.9 — Vitest Security Suite 3 (PRD-182) & Prototype Leftover Cleanup**
-  - Delete leftover `public/manus-routes.json`.
-  - Create `tests/security/suite3-app-security.test.ts` covering Phase 2 PRD-182 security gates: Stealth 404 on `/admin` & `/delivery` (unauthenticated & `CUSTOMER`), pre-PIN staff blocked from protected APIs, missing/forged `Origin` -> `403 ORIGIN_MISMATCH`, chunked 2 MB body -> `413 PAYLOAD_TOO_LARGE`, mass-assignment `{ role: "SUPER_ADMIN" }` rejected on `PATCH /api/me`, deactivated staff cookie rejected + `Max-Age=0`, `<script>`/raw HTML stripped in `SafeMarkdown`, `ENABLE_MOCK_OTP=true` hard-throw outside `development`, 3-state `MAINTENANCE_MODE` matrix, and zero `NEXT_PUBLIC_SUPABASE_*` in `src/`.
-  - Wire `test:security` into `package.json` and `.github/workflows/ci.yml` so CI runs unit + security + DB suites cleanly.
+- [ ] **M3.9 — In-App Notifications, Profile DPDP Consents & Account Deletion Request/Cancel (`/api/notifications`, `/api/account/delete-request`, `/profile`)**
+  - Create `GET/POST /api/notifications` (CUSTOMER, newest-first list + unread count, mark single/all read, `private, no-store`) and `POST/DELETE /api/account/delete-request` (CUSTOMER, CSRF; POST checks all PRD-036/PRD-110 blockers — open orders, pending top-ups, open grievances, wallet > ₹0 -> `409` with exact blocker reasons, sets `deletion_requested_at = NOW()`; DELETE cancels pending request and lifts freeze).
+  - Wire Notification Drawer into `StorefrontHeader.tsx` and create `src/app/(storefront)/profile/page.tsx` + `src/components/storefront/ProfileClient.tsx` (name edit, standalone DPDP plain-language notice per PRD-032, audited WhatsApp marketing opt-in toggle, DPDP deletion request/cancel workflow).
+  - Add unit tests for notifications and deletion blockers + reversal.
 
-- [x] **M2.10 — Phase 2 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
-  - Run mandatory Playbook D read-only audit across all Phase 2 auth, middleware, API, SSR storefront, Markdown, and Suite 3 files; remediate any P0/P1 findings and verify full suite green before Playbook G Phase 2 archival.
+- [ ] **M3.10 — Expand Vitest Security Suite 3 with Phase 3 IDOR, Freeze & CSRF Gates**
+  - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Customer A requesting Customer B's `/api/orders/{B}/bill`, `/api/orders/{B}/pod`, `/api/addresses/{B}`, and `/api/subscriptions/{B}` -> `404`; pending-deletion account freeze blocking checkout, subscription creation, and wallet top-up; CSRF `403 ORIGIN_MISMATCH` and streaming byte caps across all Phase 3 mutating routes.
+
+- [ ] **M3.11 — Phase 3 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
+  - Run mandatory Playbook D read-only audit across all Phase 3 APIs, `@turf/*` geo-fencing, MapLibre fallback, checkout/wallet/subscription services, Bill of Supply, notifications, DPDP deletion flows, and Suite 3; remediate any P0/P1 findings and verify full suite green before Playbook G Phase 3 archival.
