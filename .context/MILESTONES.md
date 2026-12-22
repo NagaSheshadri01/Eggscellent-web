@@ -42,7 +42,7 @@
 - [x] **M2.7 — Product Detail Page (`/products/[slug]`) & 9-Item Legal Metrology / FSSAI Accordion**
   - Create `src/app/(storefront)/products/[slug]/page.tsx` (100% session-independent SSR, `notFound()` on unknown/inactive slug), `src/components/storefront/VariantSelector.tsx`, and `src/components/storefront/LegalMetrologyAccordion.tsx` displaying all 9 mandatory PRD-015 statutory declarations (standard Indian Non-Veg brown-dot-in-square symbol, MRP incl. taxes, Net Quantity, Shelf Life, Storage Instructions, Packer Name & Address, Country of Origin, Consumer Care + Grievance Officer link, and 14-digit FSSAI No.).
 
-- [ ] **M2.8 — Sanitized 6 CMS Legal Policy Pages (`/policies/[slug]`) & Login / 2FA PIN UI**
+- [x] **M2.8 — Sanitized 6 CMS Legal Policy Pages (`/policies/[slug]`) & Login / 2FA PIN UI**
   - Create `src/components/storefront/SafeMarkdown.tsx` (strict Markdown rendering with raw HTML disabled / `rehype-raw` off and links strictly limited to `https:`, `mailto:`, `tel:`) and `src/app/(storefront)/policies/[slug]/page.tsx` (100% session-independent SSR for all 6 seeded policy slugs).
   - Create `src/app/(storefront)/login/page.tsx` and `src/components/auth/{OtpLoginForm,PinGateForm}.tsx` with separate unbundled Terms/Privacy checkbox, unchecked-by-default WhatsApp Promo opt-in, dev OTP display strictly in development, and 6-digit PIN gate with lockout countdown handling.
 

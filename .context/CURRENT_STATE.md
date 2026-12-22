@@ -1,5 +1,5 @@
-Last Completed: M2.7 (verified, pending commit)
-Active Files: src/app/(storefront)/products/[slug]/page.tsx, src/components/storefront/{VariantSelector,LegalMetrologyAccordion}.tsx, tests/unit/pdp-legal-metrology.test.tsx, vitest.config.mts (include tests/**/*.test.{ts,tsx}), .context/MILESTONES.md
-Next Step: M2.8 (SafeMarkdown + /policies/[slug] + Login/2FA PIN UI; consider splitting policies vs login)
-Rejected Approaches: None
+Last Completed: M2.8 (verified, pending commit)
+Active Files: src/components/storefront/SafeMarkdown.tsx, src/app/(storefront)/policies/[slug]/page.tsx, src/app/(storefront)/login/page.tsx, src/components/auth/{OtpLoginForm,PinGateForm}.tsx, tests/unit/m28-policies-and-auth-ui.test.tsx, .context/MILESTONES.md
+Next Step: M2.9 (delete public/manus-routes.json + Suite 3 tests/security/suite3-app-security.test.ts)
+Rejected Approaches: Calling useRouter inside SSR-tested sub-components (throws without App Router context) — UnbundledConsentStep takes an onDone callback instead
 Blockers: None
