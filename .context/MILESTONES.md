@@ -23,7 +23,7 @@
   - Create `src/server/auth/guards.ts` (`React.cache()`-memoized `requireRole(allowedRoles)` for RSC layouts/pages calling `notFound()` + API Route Handler variant returning `401`/`403`), `src/server/integrations/messaging.adapter.ts` (`IMessagingProvider` + typed dev stub), and `scripts/bootstrap-super-admin.ts` (one-time CLI to seed initial `SUPER_ADMIN` with encrypted PIN).
   - Add unit tests for AES-256-GCM round-trip + cross-user AAD tamper rejection + constant-time comparison.
 
-- [ ] **M2.3 — Auth API Route Handlers (OTP Request/Verify, 2FA PIN Verify & Logout)**
+- [x] **M2.3 — Auth API Route Handlers (OTP Request/Verify, 2FA PIN Verify & Logout)**
   - Create `src/server/auth/otp.service.ts` (synchronous OTP only, Turnstile verify with dev bypass, hard-throw if `ENABLE_MOCK_OTP === 'true'` outside `APP_ENV === 'development'`, `OTP_PEPPER` HMAC hashing, `PHONE_RESTRICTION_HMAC_KEY` derivation).
   - Create `POST /api/auth/otp/request` (2 KB cap, identical 200 OK anti-enumeration envelope, `dev_otp` strictly in `development`), `POST /api/auth/otp/verify` (2 KB cap, clears prior cookie, mints Customer session OR 5-min single-use PIN gate challenge for Staff/Admin/Rider), `POST /api/auth/pin/verify` (1 KB cap, claim-first `rpc_claim_pin_attempt` -> AAD decrypt + constant-time verify -> `rpc_complete_pin_login`), and `POST /api/auth/logout` (single/all devices + `Max-Age=0`).
 
