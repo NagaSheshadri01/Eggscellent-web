@@ -136,7 +136,9 @@ const HEADING_CLASS: Record<number, string> = {
   4: 'text-sm font-bold text-forest',
 };
 
-function renderBlocks(source: string): ReactNode[] {
+const MAX_BLOCKQUOTE_DEPTH = 6;
+
+function renderBlocks(source: string, depth = 0): ReactNode[] {
   const lines = source.split('\n');
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -214,7 +216,13 @@ function renderBlocks(source: string): ReactNode[] {
       }
       blocks.push(
         <blockquote key={key} className="border-l-4 border-gold bg-pale-yellow px-3 py-2 text-sm">
-          {renderBlocks(parts.join('\n'))}
+          {depth >= MAX_BLOCKQUOTE_DEPTH
+            ? parts.map((part, n) => (
+                <p key={n} className="text-sm leading-relaxed">
+                  {renderInline(part, `${key}-q${n}`)}
+                </p>
+              ))
+            : renderBlocks(parts.join('\n'), depth + 1)}
         </blockquote>,
       );
       continue;

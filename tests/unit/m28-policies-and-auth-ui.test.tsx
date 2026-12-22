@@ -139,3 +139,39 @@ describe('PinGateForm', () => {
     expect(formatLockoutRemaining(-5000)).toBe('00:00');
   });
 });
+
+describe('SafeMarkdown edge cases', () => {
+  it('neutralizes nested and unclosed raw tags', () => {
+    const nested = render('<scr<script>ipt>alert(1)');
+    expect(nested).not.toContain('<script');
+    expect(nested).not.toContain('<scr');
+    const unclosed = render('<img src=x onerror=alert(1)');
+    expect(unclosed).not.toContain('<img');
+    expect(unclosed).toContain('&lt;img');
+  });
+
+  it('strips multiline raw tags including event handlers', () => {
+    const html = render('<div\n onclick="x">text</div>');
+    expect(html).not.toContain('onclick');
+    expect(html).toContain('text');
+  });
+
+  it('renders malformed or disallowed links as plain text', () => {
+    for (const source of ['[a](http://x', '[a](//evil.example)', '[a](JaVaScRiPt:alert(1))']) {
+      const html = render(source);
+      expect(html).not.toContain('<a ');
+      expect(html.toLowerCase()).not.toContain('href=');
+      expect(html.toLowerCase()).not.toContain('javascript:');
+    }
+  });
+
+  it('caps blockquote nesting so long > runs do not overflow the stack', () => {
+    let html = '';
+    expect(() => {
+      html = render('> '.repeat(50) + 'nested');
+    }).not.toThrow();
+    expect(html).toContain('nested');
+    expect((html.match(/<blockquote/g) ?? []).length).toBeLessThanOrEqual(7);
+    expect(() => render('>'.repeat(20000) + 'x')).not.toThrow();
+  });
+});

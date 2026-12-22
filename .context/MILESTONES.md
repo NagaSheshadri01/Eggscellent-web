@@ -51,5 +51,5 @@
   - Create `tests/security/suite3-app-security.test.ts` covering Phase 2 PRD-182 security gates: Stealth 404 on `/admin` & `/delivery` (unauthenticated & `CUSTOMER`), pre-PIN staff blocked from protected APIs, missing/forged `Origin` -> `403 ORIGIN_MISMATCH`, chunked 2 MB body -> `413 PAYLOAD_TOO_LARGE`, mass-assignment `{ role: "SUPER_ADMIN" }` rejected on `PATCH /api/me`, deactivated staff cookie rejected + `Max-Age=0`, `<script>`/raw HTML stripped in `SafeMarkdown`, `ENABLE_MOCK_OTP=true` hard-throw outside `development`, 3-state `MAINTENANCE_MODE` matrix, and zero `NEXT_PUBLIC_SUPABASE_*` in `src/`.
   - Wire `test:security` into `package.json` and `.github/workflows/ci.yml` so CI runs unit + security + DB suites cleanly.
 
-- [ ] **M2.10 — Phase 2 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
+- [x] **M2.10 — Phase 2 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
   - Run mandatory Playbook D read-only audit across all Phase 2 auth, middleware, API, SSR storefront, Markdown, and Suite 3 files; remediate any P0/P1 findings and verify full suite green before Playbook G Phase 2 archival.

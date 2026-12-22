@@ -79,6 +79,7 @@ export async function getActiveStoreLegalProfile(): Promise<StoreLegalProfile | 
   const { data, error } = await getAdminClient()
     .from('store_legal_profiles')
     .select('id, legal_name, trade_name, gstin, fssai_number, address_text, state_code')
+    .lte('effective_from', new Date().toISOString())
     .order('effective_from', { ascending: false })
     .order('id', { ascending: false })
     .limit(1)
