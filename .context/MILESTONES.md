@@ -35,7 +35,7 @@
   - Create `src/server/domain/catalog.service.ts` and `GET /api/catalog` (`?category=` filter, strictly strips `batch_number` & `compliance_notes`, sets `Cache-Control: public, s-maxage=60, stale-while-revalidate=300` and zero `Set-Cookie`).
   - Create `GET /api/me` (public/optional session returning `{ authenticated, user?, wallet_summary?, unread_notifications? }` with `Cache-Control: private, no-store`) and `PATCH /api/me` (`CUSTOMER` only, 2 KB cap, strict Zod `.strict()` allowing only `full_name`, `accept_terms`, `marketing_whatsapp_opt_in`; logs every opt-in toggle to `security_audit_logs`; rejects mass-assignment fields like `role`).
 
-- [ ] **M2.6 — Public SSR Storefront Layout, Header/Footer & Home Catalog (`/`)**
+- [x] **M2.6 — Public SSR Storefront Layout, Header/Footer & Home Catalog (`/`)**
   - Create `src/app/(storefront)/layout.tsx` and `src/components/storefront/{StorefrontHeader,StorefrontFooter,ProductCard}.tsx` using the locked cream/forest/gold mobile-first frame: client-side `/api/me` hydration in header, active `store_legal_profiles` 14-digit FSSAI + Sahasra Group details + 6 policy links in footer (zero cookie banner), factual egg-only cards with statutory MRP + everyday Selling Price (zero "Sale"/"% Off" badges) and local `/assets/*` images.
   - Upgrade `src/app/(storefront)/page.tsx` (removing root `src/app/page.tsx` conflict) to render 100% session-independent SSR catalog + CMS banners.
 
