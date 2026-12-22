@@ -27,7 +27,7 @@
   - Create `src/server/auth/otp.service.ts` (synchronous OTP only, Turnstile verify with dev bypass, hard-throw if `ENABLE_MOCK_OTP === 'true'` outside `APP_ENV === 'development'`, `OTP_PEPPER` HMAC hashing, `PHONE_RESTRICTION_HMAC_KEY` derivation).
   - Create `POST /api/auth/otp/request` (2 KB cap, identical 200 OK anti-enumeration envelope, `dev_otp` strictly in `development`), `POST /api/auth/otp/verify` (2 KB cap, clears prior cookie, mints Customer session OR 5-min single-use PIN gate challenge for Staff/Admin/Rider), `POST /api/auth/pin/verify` (1 KB cap, claim-first `rpc_claim_pin_attempt` -> AAD decrypt + constant-time verify -> `rpc_complete_pin_login`), and `POST /api/auth/logout` (single/all devices + `Max-Age=0`).
 
-- [ ] **M2.4 — Edge `src/middleware.ts` (Stealth 404 + 3-State `MAINTENANCE_MODE`) & Portal Skeletons**
+- [x] **M2.4 — Edge `src/middleware.ts` (Stealth 404 + 3-State `MAINTENANCE_MODE`) & Portal Skeletons**
   - Create Edge-runtime `src/middleware.ts` enforcing: (1) 0 ms cookie-presence Stealth HTTP 404 on `/admin/*` and `/delivery/*` (zero DB calls, zero redirect hints), and (2) dynamic `getCloudflareContext().env.MAINTENANCE_MODE` (`OFF` | `STOREFRONT` | `FULL`) matrix across storefront, portals, and `/api/webhooks/*` returning `503 MAINTENANCE_MODE`.
   - Create isolated skeleton layouts and landing pages (`src/app/admin/layout.tsx`, `src/app/admin/page.tsx`, `src/app/delivery/layout.tsx`, `src/app/delivery/page.tsx`) invoking `requireRole()` on line 1 of both layout and page, plus branded maintenance view.
 
