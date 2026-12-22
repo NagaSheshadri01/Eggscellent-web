@@ -17,7 +17,7 @@
   - Create `src/server/http/errors.ts` (canonical `{ error: { code, message, details? } }` JSON helper + `Cache-Control: private, no-store`), `src/server/http/request.ts` (`readBoundedBytes` streaming cap -> `413 PAYLOAD_TOO_LARGE`, Origin/Referer CSRF guard -> `403 ORIGIN_MISMATCH`), and `src/server/http/redact.ts` (strips OTPs/PINs/cookies/secrets/addresses, masks phones `+91******1234`).
   - Add unit tests covering money, IST time, phone normalization, `readBoundedBytes`, CSRF origin validation, and log redaction.
 
-- [ ] **M2.2 — Opaque Sessions, AAD-Bound PIN Crypto, `requireRole` & Super Admin Bootstrap**
+- [x] **M2.2 — Opaque Sessions, AAD-Bound PIN Crypto, `requireRole` & Super Admin Bootstrap**
   - Create `src/server/auth/pinCrypto.ts` (WebCrypto AES-256-GCM `v1:<iv>:<ciphertext>` with `user_id` AAD + portable constant-time comparison helper).
   - Create `src/server/auth/sessions.ts` (32-byte CSPRNG opaque token, SHA-256 `token_hash`, `__Host-eg_session`/`__Host-eg_pin_gate` vs dev `eg_session`/`eg_pin_gate` cookies, Customer 7d/30d & Staff 4h/12h TTLs, throttled `last_seen_at`, `Max-Age=0` cookie clearing on invalid/revoked sessions).
   - Create `src/server/auth/guards.ts` (`React.cache()`-memoized `requireRole(allowedRoles)` for RSC layouts/pages calling `notFound()` + API Route Handler variant returning `401`/`403`), `src/server/integrations/messaging.adapter.ts` (`IMessagingProvider` + typed dev stub), and `scripts/bootstrap-super-admin.ts` (one-time CLI to seed initial `SUPER_ADMIN` with encrypted PIN).
