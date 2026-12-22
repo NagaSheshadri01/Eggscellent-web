@@ -31,7 +31,7 @@
   - Create Edge-runtime `src/middleware.ts` enforcing: (1) 0 ms cookie-presence Stealth HTTP 404 on `/admin/*` and `/delivery/*` (zero DB calls, zero redirect hints), and (2) dynamic `getCloudflareContext().env.MAINTENANCE_MODE` (`OFF` | `STOREFRONT` | `FULL`) matrix across storefront, portals, and `/api/webhooks/*` returning `503 MAINTENANCE_MODE`.
   - Create isolated skeleton layouts and landing pages (`src/app/admin/layout.tsx`, `src/app/admin/page.tsx`, `src/app/delivery/layout.tsx`, `src/app/delivery/page.tsx`) invoking `requireRole()` on line 1 of both layout and page, plus branded maintenance view.
 
-- [ ] **M2.5 — Public Edge-Cached Catalog API (`GET /api/catalog`) & Session Profile API (`GET/PATCH /api/me`)**
+- [x] **M2.5 — Public Edge-Cached Catalog API (`GET /api/catalog`) & Session Profile API (`GET/PATCH /api/me`)**
   - Create `src/server/domain/catalog.service.ts` and `GET /api/catalog` (`?category=` filter, strictly strips `batch_number` & `compliance_notes`, sets `Cache-Control: public, s-maxage=60, stale-while-revalidate=300` and zero `Set-Cookie`).
   - Create `GET /api/me` (public/optional session returning `{ authenticated, user?, wallet_summary?, unread_notifications? }` with `Cache-Control: private, no-store`) and `PATCH /api/me` (`CUSTOMER` only, 2 KB cap, strict Zod `.strict()` allowing only `full_name`, `accept_terms`, `marketing_whatsapp_opt_in`; logs every opt-in toggle to `security_audit_logs`; rejects mass-assignment fields like `role`).
 
