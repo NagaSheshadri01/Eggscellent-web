@@ -39,7 +39,7 @@
   - Create `src/app/(storefront)/layout.tsx` and `src/components/storefront/{StorefrontHeader,StorefrontFooter,ProductCard}.tsx` using the locked cream/forest/gold mobile-first frame: client-side `/api/me` hydration in header, active `store_legal_profiles` 14-digit FSSAI + Sahasra Group details + 6 policy links in footer (zero cookie banner), factual egg-only cards with statutory MRP + everyday Selling Price (zero "Sale"/"% Off" badges) and local `/assets/*` images.
   - Upgrade `src/app/(storefront)/page.tsx` (removing root `src/app/page.tsx` conflict) to render 100% session-independent SSR catalog + CMS banners.
 
-- [ ] **M2.7 — Product Detail Page (`/products/[slug]`) & 9-Item Legal Metrology / FSSAI Accordion**
+- [x] **M2.7 — Product Detail Page (`/products/[slug]`) & 9-Item Legal Metrology / FSSAI Accordion**
   - Create `src/app/(storefront)/products/[slug]/page.tsx` (100% session-independent SSR, `notFound()` on unknown/inactive slug), `src/components/storefront/VariantSelector.tsx`, and `src/components/storefront/LegalMetrologyAccordion.tsx` displaying all 9 mandatory PRD-015 statutory declarations (standard Indian Non-Veg brown-dot-in-square symbol, MRP incl. taxes, Net Quantity, Shelf Life, Storage Instructions, Packer Name & Address, Country of Origin, Consumer Care + Grievance Officer link, and 14-digit FSSAI No.).
 
 - [ ] **M2.8 — Sanitized 6 CMS Legal Policy Pages (`/policies/[slug]`) & Login / 2FA PIN UI**
