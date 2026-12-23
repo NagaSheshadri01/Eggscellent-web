@@ -12,7 +12,7 @@
 
 ## Active Phase: Phase 3 — Customer Commerce, Wallet & Subscriptions
 
-- [ ] **M3.1 — Commerce Zod Schemas, Server `@turf/*` Geo-Fence Service & `StubPaymentGateway` Adapter**
+- [x] **M3.1 — Commerce Zod Schemas, Server `@turf/*` Geo-Fence Service & `StubPaymentGateway` Adapter**
   - Install modular `@turf/boolean-point-in-polygon`, `@turf/distance`, and `maplibre-gl` cleanly in `package.json`.
   - Create `src/shared/schemas/commerce.ts` (strict `.strict()` Zod schemas for addresses, cart quote, one-time checkout, wallet top-up, subscriptions CRUD/address, ledger overrides, notifications, and account deletion request).
   - Create `src/server/domain/geo.service.ts` (`import 'server-only'`, validates point-in-polygon against active `service_zones` and computes hub `distance_km` via `@turf/*`, zero PostGIS) and `src/server/integrations/payment.adapter.ts` (`IPaymentGateway` + `StubPaymentGateway` for Phases 1–4).

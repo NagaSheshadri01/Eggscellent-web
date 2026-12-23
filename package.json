@@ -15,15 +15,21 @@
   "dependencies": {
     "@opennextjs/cloudflare": "^1.21.2",
     "@supabase/supabase-js": "^2.120.1",
+    "@turf/boolean-point-in-polygon": "^7.5.1",
+    "@turf/distance": "^7.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.94.0",
+    "maplibre-gl": "^6.23.1",
     "next": "^15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1",
     "tailwind-merge": "^3.7.3",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "postcss": "$postcss"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",

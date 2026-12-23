@@ -163,3 +163,5 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 - **Testing `NOW()`-bound RPCs:** `search_path = ''` prevents shadowing `NOW()`; patch `pg_get_functiondef` output inside a rolled-back transaction (see Suite 4 FY rollover).
 - **Wrangler `keep_vars`:** It only preserves Dashboard variables not declared in the config; any `vars` entry still overwrites the Dashboard value on deploy. Keep runtime vars (`APP_ENV`, `MAINTENANCE_MODE`) out of both `wrangler.jsonc` files; set them in the Dashboard, or in `.dev.vars` locally.
 - **`server-only` in Vitest:** The package throws outside the `react-server` condition; `vitest.config.mts` aliases it to `node_modules/server-only/empty.js`.
+
+- **`overrides.postcss`:** Next 15.5.x bundles a nested `postcss <=8.5.22` (npm audit high); `"overrides": { "postcss": "$postcss" }` forces the direct ^8.5.35. A literal range like `^8.5.23` fails with `EOVERRIDE` because it conflicts with the direct dependency spec. Do not "fix" via `npm audit fix --force` (installs Next 16).
