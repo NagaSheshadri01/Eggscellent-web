@@ -23,7 +23,7 @@
   - Create client-only `src/components/map/AddressPinPicker.tsx` (`ssr: false`, MapLibre GL JS with OpenFreeMap primary tiles, 4s automatic failover to OSM/CARTO raster tiles, and prominent "Use My Current GPS Location" button), `src/components/storefront/AddressBookClient.tsx`, and `src/app/(storefront)/addresses/page.tsx`.
   - Add unit tests covering address CRUD, 5-address cap, 422 out-of-zone, 409 subscription flat block, and IDOR 404.
 
-- [ ] **M3.3 — Delivery Slots, Authoritative Cart Quote & One-Time Checkout APIs (`/api/slots`, `/api/cart/quote`, `/api/checkout/one-time`)**
+- [x] **M3.3 — Delivery Slots, Authoritative Cart Quote & One-Time Checkout APIs (`/api/slots`, `/api/cart/quote`, `/api/checkout/one-time`)**
   - Create `GET /api/slots` (active `ONE_TIME` and `MORNING_SUB` delivery slots + cutoff metadata), `POST /api/cart/quote` (CUSTOMER, invokes `rpc_calculate_order_quote` — zero duplicated fee/tax formulas in TypeScript), and `POST /api/checkout/one-time` (CUSTOMER, CSRF, 16 KB cap, checks deletion freeze, invokes `rpc_checkout_one_time` + `StubPaymentGateway` for `ONLINE_PG`, with dev/staging stub payment confirmation).
   - Add unit tests covering quote passthrough and checkout error mappings (`409 PRICE_CHANGED`, `409 OUT_OF_STOCK`, `403 COD_BLOCKED`, `409 COD_LIMIT_REACHED`, `422 COD_MAX_EXCEEDED`, `409 PENDING_PG_LIMIT`, `402 INSUFFICIENT_WALLET_BALANCE`).
 

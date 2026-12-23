@@ -1,5 +1,5 @@
-Last Completed: M3.2 (verified, pending commit; 379/379 tests, typecheck/lint/build green)
-Active Files: src/app/api/addresses/route.ts, src/app/api/addresses/[id]/route.ts, src/components/map/AddressPinPicker.tsx, src/components/storefront/AddressBookClient.tsx, src/app/(storefront)/addresses/page.tsx, tests/unit/addresses.test.tsx, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: M3.3
-Rejected Approaches: No jsdom/testing-library installed (package.json out of scope) — map logic is tested via exported createPinMap/locateWithGps with fake maplibre, not DOM rendering; overrides.postcss "^8.5.23" literal; npm audit fix --force; TS 6.x; esbuild JSX in Vitest
+Last Completed: M3.3 (verified, pending commit; 411/411 tests, typecheck/lint/build green)
+Active Files: src/server/domain/checkout.service.ts, src/app/api/slots/route.ts, src/app/api/cart/quote/route.ts, src/app/api/checkout/one-time/route.ts, src/app/api/checkout/one-time/stub-confirm/route.ts, tests/unit/checkout.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: M3.4 (client CartProvider, PDP CTAs, /checkout UI)
+Rejected Approaches: None
 Blockers: None
