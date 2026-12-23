@@ -27,7 +27,7 @@
   - Create `GET /api/slots` (active `ONE_TIME` and `MORNING_SUB` delivery slots + cutoff metadata), `POST /api/cart/quote` (CUSTOMER, invokes `rpc_calculate_order_quote` — zero duplicated fee/tax formulas in TypeScript), and `POST /api/checkout/one-time` (CUSTOMER, CSRF, 16 KB cap, checks deletion freeze, invokes `rpc_checkout_one_time` + `StubPaymentGateway` for `ONLINE_PG`, with dev/staging stub payment confirmation).
   - Add unit tests covering quote passthrough and checkout error mappings (`409 PRICE_CHANGED`, `409 OUT_OF_STOCK`, `403 COD_BLOCKED`, `409 COD_LIMIT_REACHED`, `422 COD_MAX_EXCEEDED`, `409 PENDING_PG_LIMIT`, `402 INSUFFICIENT_WALLET_BALANCE`).
 
-- [ ] **M3.4 — Client Cart Store, PDP CTAs & One-Time Checkout UI (`/checkout`)**
+- [x] **M3.4 — Client Cart Store, PDP CTAs & One-Time Checkout UI (`/checkout`)**
   - Create `src/components/storefront/CartProvider.tsx` (`localStorage`-persisted `{ variant_id, quantity }` cart, wired into `(storefront)/layout.tsx` and `StorefrontHeader.tsx` cart badge) and wire "Add to Cart" / "Subscribe" CTAs into `VariantSelector.tsx`.
   - Create `src/app/(storefront)/checkout/page.tsx` and `src/components/storefront/CheckoutClient.tsx`: saved address picker, IST date picker (`today..today+7`), One-Time slot picker (Standard + Express), handover mode, live `/api/cart/quote` breakdown, payment mode (`WALLET`/`COD`/`ONLINE_PG`), upfront Doorstep Rejection Disclosure banner from `cms_banners`, first-time DPDP unbundled consent gate if `terms_accepted_at IS NULL`, and idempotent checkout submission.
   - Add unit tests for cart persistence and checkout disclosure/quote rendering.

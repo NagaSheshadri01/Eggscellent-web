@@ -1,5 +1,5 @@
-Last Completed: M3.3 (verified, pending commit; 411/411 tests, typecheck/lint/build green)
-Active Files: src/server/domain/checkout.service.ts, src/app/api/slots/route.ts, src/app/api/cart/quote/route.ts, src/app/api/checkout/one-time/route.ts, src/app/api/checkout/one-time/stub-confirm/route.ts, tests/unit/checkout.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: M3.4 (client CartProvider, PDP CTAs, /checkout UI)
+Last Completed: M3.4 (verified, pending commit; 434/434 tests, typecheck/lint/build green)
+Active Files: src/app/(storefront)/checkout/page.tsx, src/components/storefront/CheckoutClient.tsx, tests/unit/checkout-ui.test.tsx, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: M3.5 (Closed-Loop Wallet API /api/wallet, /api/wallet/topup & /wallet dashboard UI)
 Rejected Approaches: None
 Blockers: None
