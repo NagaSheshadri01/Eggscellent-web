@@ -18,7 +18,7 @@
   - Create `src/server/domain/geo.service.ts` (`import 'server-only'`, validates point-in-polygon against active `service_zones` and computes hub `distance_km` via `@turf/*`, zero PostGIS) and `src/server/integrations/payment.adapter.ts` (`IPaymentGateway` + `StubPaymentGateway` for Phases 1–4).
   - Add unit tests covering `@turf/*` geo-fencing, `StubPaymentGateway`, and strict commerce schemas.
 
-- [ ] **M3.2 — Customer Address Book APIs (`/api/addresses*`) & Client MapLibre Pin Picker UI (`/addresses`)**
+- [x] **M3.2 — Customer Address Book APIs (`/api/addresses*`) & Client MapLibre Pin Picker UI (`/addresses`)**
   - Create `GET/POST /api/addresses` and `PATCH/DELETE /api/addresses/[id]` (CUSTOMER only, CSRF, 4 KB cap, max 5 active addresses, server `@turf/*` validation -> `422 OUT_OF_SERVICE_ZONE`, single default toggle, soft-delete blocked with `409 ADDRESS_IN_USE_BY_SUBSCRIPTION` when used as active subscription flat, strict `user_id` ownership -> 404).
   - Create client-only `src/components/map/AddressPinPicker.tsx` (`ssr: false`, MapLibre GL JS with OpenFreeMap primary tiles, 4s automatic failover to OSM/CARTO raster tiles, and prominent "Use My Current GPS Location" button), `src/components/storefront/AddressBookClient.tsx`, and `src/app/(storefront)/addresses/page.tsx`.
   - Add unit tests covering address CRUD, 5-address cap, 422 out-of-zone, 409 subscription flat block, and IDOR 404.
