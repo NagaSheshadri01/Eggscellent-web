@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { formatInr } from '@/shared/utils/money';
 import { maskIndianPhone } from '@/shared/utils/phone';
+import { useCart } from './CartProvider';
 
 interface MeUser {
   full_name: string;
@@ -27,6 +28,7 @@ const touch = 'inline-flex min-h-11 min-w-11 items-center justify-center';
 
 export function StorefrontHeader() {
   const [me, setMe] = useState<MeState>({ status: 'loading' });
+  const { totalQuantity } = useCart();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,6 +72,19 @@ export function StorefrontHeader() {
         Eggscellent
       </Link>
       <nav className="flex items-center gap-2 text-sm" aria-label="Account">
+        <Link
+          href="/checkout"
+          aria-label={`Cart, ${totalQuantity} ${totalQuantity === 1 ? 'item' : 'items'}`}
+          className={`${touch} gap-2 rounded-[18px] bg-forest px-3 font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold`}
+        >
+          <span aria-hidden="true">Cart</span>
+          <span
+            aria-hidden="true"
+            className="flex h-6 min-w-6 items-center justify-center rounded-full bg-gold px-1 text-xs font-extrabold text-forest"
+          >
+            {totalQuantity}
+          </span>
+        </Link>
         {me.status === 'anonymous' && (
           <Link href="/login" className={`${touch} rounded-pill bg-gold px-4 font-bold text-forest`}>
             Sign In

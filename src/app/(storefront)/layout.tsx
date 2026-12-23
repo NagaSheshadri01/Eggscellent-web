@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { CartProvider } from '@/components/storefront/CartProvider';
 import { StorefrontFooter } from '@/components/storefront/StorefrontFooter';
 import { StorefrontHeader } from '@/components/storefront/StorefrontHeader';
 import { getActiveStoreLegalProfile, getConsumerCareProfile } from '@/server/domain/storefront.service';
@@ -11,12 +12,14 @@ export default async function StorefrontLayout({ children }: { children: ReactNo
     getConsumerCareProfile(),
   ]);
   return (
-    <div className="storefront-outer">
-      <div className="storefront-frame flex flex-col">
-        <StorefrontHeader />
-        <main className="flex-1">{children}</main>
-        <StorefrontFooter legalProfile={legalProfile} consumerCare={consumerCare} />
+    <CartProvider>
+      <div className="storefront-outer">
+        <div className="storefront-frame flex flex-col">
+          <StorefrontHeader />
+          <main className="flex-1">{children}</main>
+          <StorefrontFooter legalProfile={legalProfile} consumerCare={consumerCare} />
+        </div>
       </div>
-    </div>
+    </CartProvider>
   );
 }
