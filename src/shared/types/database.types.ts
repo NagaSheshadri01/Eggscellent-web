@@ -668,8 +668,14 @@ isOneToOne: false
 "rpc_admin_create_manual_order":
 { Args: { "p_actor_user_id": string,"p_address_snapshot": Json,"p_customer_name": string,"p_customer_phone": string,"p_delivery_date": string,"p_distance_km": number,"p_handover_mode": Database["public"]['Enums']["handover_enum"],"p_idempotency_key": string,"p_ip_address"?: string,"p_items": Json,"p_payment_mode": Database["public"]['Enums']["payment_mode_enum"],"p_slot_id": string,"p_waive_delivery_fee"?: boolean }; Returns: Json
                            },
+"rpc_admin_filing_summary":
+{ Args: { "p_from_date": string,"p_mode"?: string,"p_to_date": string }; Returns: Json
+                           },
 "rpc_admin_mark_order_oos":
 { Args: { "p_actor_user_id": string,"p_idempotency_key": string,"p_ip_address"?: string,"p_oos_items": Json,"p_order_id": string,"p_reason": string }; Returns: Json
+                           },
+"rpc_admin_packing_summary":
+{ Args: { "p_delivery_date": string,"p_slot_id": string }; Returns: Json
                            },
 "rpc_approve_account_deletion":
 { Args: { "p_actor_user_id": string,"p_ip_address"?: string,"p_phone_restriction_hash"?: string,"p_target_user_id": string }; Returns: Json

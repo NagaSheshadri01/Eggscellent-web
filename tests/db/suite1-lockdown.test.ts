@@ -9,7 +9,7 @@ import {
 } from "./helpers";
 
 const EXPECTED_TABLES = 30;
-const EXPECTED_RPCS = 27;
+const EXPECTED_RPCS = 29;
 const ATOMIC_REMEDIATION_RPCS = ["rpc_initiate_wallet_topup", "rpc_create_subscription"] as const;
 const CLIENT_ROLES: TestRole[] = ["anon", "authenticated"];
 const TABLE_PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
@@ -121,7 +121,7 @@ describe("2. Privilege metadata gate", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("has 27 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
+  it("has 29 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     const res = await pool.query<{
@@ -184,7 +184,7 @@ describe("3. Live penetration tests", () => {
     );
   });
 
-  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 27 rpc_* functions", async (role) => {
+  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 29 rpc_* functions", async (role) => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     for (const fn of rpcs) {

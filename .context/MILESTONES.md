@@ -28,7 +28,7 @@
   - Render (Today + Slot) selector, nearest-neighbor stop cards, phone call link, handover badge, COD collectible / PREPAID badge, per-stop Google Maps **Navigate** button, optional multi-stop route buttons chunked `<= 9` waypoints, bulk/single Dispatch (`OUT_FOR_DELIVERY`), Company/Customer fault failure sheet (mandatory note on Customer Fault), and hub COD summary.
   - Add component unit tests in `tests/unit/delivery-ui.test.tsx`.
 
-- [ ] **M4.4 — Admin Order Pipeline, SQL Packing Summary, Bulk Assign & Force Reassign APIs**
+- [x] **M4.4 — Admin Order Pipeline, SQL Packing Summary, Bulk Assign & Force Reassign APIs**
   - Create `src/server/domain/admin-orders.service.ts` (`import 'server-only'`) covering the 7 Operational Tabs (`CONFIRMED`, `ASSIGNED`, `OUT_FOR_DELIVERY`, `DISPUTED_HOLD`, `DELIVERED`, `PENDING_PAYMENT`, `CANCELLED`/`FAILED_UNDELIVERED`/`EXPIRED`) + All Orders search (default 25 / max 100 rows), SQL Packing Summary aggregation by `variant_id` & `batch_number` for `(delivery_date, slot_id)`, and active `DELIVERY_PARTNER` lookup (omitting PINs).
   - Create `GET /api/admin/orders`, `GET /api/admin/orders/packing-summary`, `POST /api/admin/orders/assign`, and `POST /api/admin/orders/force-reassign` (invoking `rpc_assign_or_reassign_orders`, `force_reassign: true` + `expected_version` -> `409 STALE_ORDER_VERSION` / `409 ALREADY_DELIVERED`, 0s revocation, audit log).
   - Add unit tests in `tests/unit/admin-orders-api.test.ts`.
