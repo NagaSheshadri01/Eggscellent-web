@@ -7,6 +7,7 @@ import { formatInr } from '@/shared/utils/money';
 import { ForceReassignModal } from '@/components/admin/ForceReassignModal';
 import { PackingSummaryPanel } from '@/components/admin/PackingSummaryPanel';
 import { ManualOrderModal } from '@/components/admin/ManualOrderModal';
+import { ManualWalletModal } from '@/components/admin/ManualWalletModal';
 import { OrderCancelModal, OrderOosModal } from '@/components/admin/OrderOosCancelModals';
 
 export type AdminOrdersData = Awaited<ReturnType<typeof listAdminOrders>>;
@@ -272,6 +273,7 @@ export function AdminOrdersClient({
   const [reassigning, setReassigning] = useState<AdminOrderRow | null>(null);
   const [packingOpen, setPackingOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [walletOpen, setWalletOpen] = useState(false);
   const [oosOrder, setOosOrder] = useState<AdminOrderRow | null>(null);
   const [cancelOrder, setCancelOrder] = useState<AdminOrderRow | null>(null);
 
@@ -379,6 +381,15 @@ export function AdminOrdersClient({
           >
             New Manual Order
           </button>
+          {actorRole === 'SUPER_ADMIN' ? (
+            <button
+              type="button"
+              onClick={() => setWalletOpen(true)}
+              className="rounded-md border border-line bg-white px-3 py-2 text-sm font-bold"
+            >
+              Manual Wallet Adjust
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setPackingOpen((v) => !v)}
@@ -572,6 +583,8 @@ export function AdminOrdersClient({
           }}
         />
       ) : null}
+
+      {walletOpen && actorRole === 'SUPER_ADMIN' ? <ManualWalletModal onClose={() => setWalletOpen(false)} /> : null}
 
       {oosOrder && actorRole === 'SUPER_ADMIN' ? (
         <OrderOosModal

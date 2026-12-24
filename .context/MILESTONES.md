@@ -48,7 +48,7 @@
   - Create `src/app/admin/orders/page.tsx`, `src/components/admin/AdminOrdersClient.tsx` (7 Operational Tabs + All Orders Search + multi-filters + pagination 25/100 + Bill of Supply link), `src/components/admin/PackingSummaryPanel.tsx`, and `src/components/admin/ForceReassignModal.tsx` (explicit confirmation passing `force_reassign: true` + `expected_version`).
   - Add component unit tests in `tests/unit/admin-orders-ui.test.tsx`.
 
-- [ ] **M4.8 — Admin Manual Order, OOS / Cancel Modals, Dispute Queue & Manual Wallet Controls UI**
+- [x] **M4.8 — Admin Manual Order, OOS / Cancel Modals, Dispute Queue & Manual Wallet Controls UI**
   - Create `src/components/admin/ManualOrderModal.tsx` (role-gated modes, duplicate Date+Slot warning banner) and `src/components/admin/OrderOosCancelModals.tsx` (`SUPER_ADMIN` only, Partial/Total OOS & Cancel with mandatory reason).
   - Create `src/app/admin/disputes/page.tsx` (`requireRole(['SUPER_ADMIN'])` stealth guard), `src/components/admin/DisputesClient.tsx` (rider fault notes, GPS `> 250m` review flag, 5-min signed POD preview, `₹0..post-OOS total` deduction input), and `src/components/admin/ManualWalletModal.tsx` (persistent red Debit-First Manual PG Dashboard Refund SOP warning banner per PRD-043/PRD-137).
   - Add component unit tests in `tests/unit/admin-disputes-wallet-ui.test.tsx`.
