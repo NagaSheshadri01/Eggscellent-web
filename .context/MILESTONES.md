@@ -60,5 +60,5 @@
 - [x] **M3.10 — Expand Vitest Security Suite 3 with Phase 3 IDOR, Freeze & CSRF Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Customer A requesting Customer B's `/api/orders/{B}/bill`, `/api/orders/{B}/pod`, `/api/addresses/{B}`, and `/api/subscriptions/{B}` -> `404`; pending-deletion account freeze blocking checkout, subscription creation, and wallet top-up; CSRF `403 ORIGIN_MISMATCH` and streaming byte caps across all Phase 3 mutating routes.
 
-- [ ] **M3.11 — Phase 3 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
+- [x] **M3.11 — Phase 3 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
   - Run mandatory Playbook D read-only audit across all Phase 3 APIs, `@turf/*` geo-fencing, MapLibre fallback, checkout/wallet/subscription services, Bill of Supply, notifications, DPDP deletion flows, and Suite 3; remediate any P0/P1 findings and verify full suite green before Playbook G Phase 3 archival.

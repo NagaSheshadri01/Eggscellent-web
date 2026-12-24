@@ -5,6 +5,7 @@ import { createPgPool, withServiceRoleCommit } from "./helpers";
 
 const POOL_SIZE = 20;
 const PARENT_PRODUCT_ID = "30000000-0000-4000-8000-000000000001";
+const PARENT_PRODUCT_ID_B = "30000000-0000-4000-8000-000000000002";
 const ONE_TIME_SLOT_ID = "10000000-0000-4000-8000-000000000002";
 
 // Test user ids sort above any gen_random_uuid() row, so passing CURSOR to the
@@ -97,14 +98,25 @@ async function createCustomer(balancePaise: number): Promise<{ userId: string; a
   return { userId, addressId: address.id };
 }
 
-async function createVariant(stock: number | null): Promise<string> {
+async function createAddress(userId: string): Promise<string> {
+  const address = await one<{ id: string }>(
+    `INSERT INTO public.addresses
+       (user_id, recipient_name, flat_floor, building_street, pincode, lat, lng, distance_km)
+     VALUES ($1, 'Suite2 Test', $2, 'Test Street', '500010', 17.516, 78.495, 2.0)
+     RETURNING id`,
+    [userId, `Flat ${randomInt(100, 999)}`],
+  );
+  return address.id;
+}
+
+async function createVariant(stock: number | null, parentId: string = PARENT_PRODUCT_ID): Promise<string> {
   const id = randomUUID();
   await pool.query(
     `INSERT INTO public.product_variants
        (id, parent_product_id, label, net_quantity, mrp_paise, one_time_price_paise,
         subscription_price_paise, one_time_stock_count)
      VALUES ($1, $2, 'Suite2 Test Pack', '6 Units', 12000, 10000, 9000, $3)`,
-    [id, PARENT_PRODUCT_ID, stock],
+    [id, parentId, stock],
   );
   variantIds.push(id);
   return id;
@@ -203,6 +215,7 @@ afterAll(async () => {
       "DELETE FROM public.user_notifications WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.notification_outbox WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.pin_gate_challenges WHERE user_id = ANY($1::uuid[])",
+      "DELETE FROM public.wallet_topups WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.wallets WHERE user_id = ANY($1::uuid[])",
       "UPDATE public.users SET subscription_address_id = NULL WHERE id = ANY($1::uuid[])",
       "DELETE FROM public.addresses WHERE user_id = ANY($1::uuid[])",
@@ -527,5 +540,97 @@ describe("DB Suite 2: concurrency & race conditions (PRD-181)", { timeout: 60_00
     expect(items.find((i) => i.variant_id === addonVariantId)?.quantity).toBe(1);
     const total = items[0]?.total ?? 0;
     expect(await wallet(userId)).toEqual({ available: 100_000 - total, locked: total });
+  });
+
+  it("9. caps 5 parallel wallet top-ups so committed balance never exceeds the 500000 cap", async () => {
+    const { userId } = await createCustomer(300_000);
+    const topup = (key: string) =>
+      rpc("public.rpc_initiate_wallet_topup($1::uuid, $2::bigint, $3, 15)", [userId, 150_000, key]);
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => settle(topup(`suite2-topup-${randomUUID()}`))),
+    );
+
+    expect(results.filter((r) => r.ok && r.data.ok)).toHaveLength(1);
+    const failures = results.flatMap((r) => (r.ok ? [] : [r.error]));
+    expect(failures).toHaveLength(4);
+    for (const message of failures) expect(message).toMatch(/^CAP_EXCEEDED/);
+
+    const pending = await one<{ n: number; total: number }>(
+      `SELECT COUNT(*)::int AS n, COALESCE(SUM(amount_paise), 0)::int AS total
+         FROM public.wallet_topups WHERE user_id = $1 AND status = 'PENDING'`,
+      [userId],
+    );
+    expect(pending).toEqual({ n: 1, total: 150_000 });
+    expect(300_000 + pending.total).toBeLessThanOrEqual(500_000);
+    expect(await wallet(userId)).toEqual({ available: 300_000, locked: 0 });
+  });
+
+  it("10a. creates exactly one subscription per parent product across 5 parallel calls", async () => {
+    const { userId, addressId } = await createCustomer(0);
+    const variantId = await createVariant(null);
+    const date = await istDate(3);
+    const create = () =>
+      rpc(
+        `public.rpc_create_subscription($1::uuid, $2::uuid, 'DAILY'::public.sub_freq_enum, 2::smallint,
+           'DOORSTEP_DROP'::public.handover_enum, $3::date, $4::uuid)`,
+        [userId, variantId, date, addressId],
+      );
+
+    const results = await Promise.all(Array.from({ length: 5 }, () => settle(create())));
+
+    expect(results.filter((r) => r.ok && r.data.ok)).toHaveLength(1);
+    const failures = results.flatMap((r) => (r.ok ? [] : [r.error]));
+    expect(failures).toHaveLength(4);
+    for (const message of failures) expect(message).toMatch(/^DUPLICATE_SUBSCRIPTION/);
+
+    const subs = await rows<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM public.subscriptions
+        WHERE user_id = $1 AND status IN ('ACTIVE', 'PAUSED')`,
+      [userId],
+    );
+    expect(subs[0]?.n).toBe(1);
+    const user = await one<{ addr: string | null }>(
+      "SELECT subscription_address_id AS addr FROM public.users WHERE id = $1",
+      [userId],
+    );
+    expect(user.addr).toBe(addressId);
+  });
+
+  it("10b. lets exactly one of two parallel creates claim the canonical subscription flat", async () => {
+    const { userId, addressId: addressA } = await createCustomer(0);
+    const addressB = await createAddress(userId);
+    await pool.query("UPDATE public.users SET subscription_address_id = NULL WHERE id = $1", [userId]);
+    const variantA = await createVariant(null, PARENT_PRODUCT_ID);
+    const variantB = await createVariant(null, PARENT_PRODUCT_ID_B);
+    const date = await istDate(3);
+    const create = (variantId: string, addressId: string) =>
+      rpc(
+        `public.rpc_create_subscription($1::uuid, $2::uuid, 'DAILY'::public.sub_freq_enum, 1::smallint,
+           'DOORSTEP_DROP'::public.handover_enum, $3::date, $4::uuid)`,
+        [userId, variantId, date, addressId],
+      );
+
+    const results = await Promise.all([
+      settle(create(variantA, addressA)),
+      settle(create(variantB, addressB)),
+    ]);
+
+    expect(results.filter((r) => r.ok && r.data.ok)).toHaveLength(1);
+    const failures = results.flatMap((r) => (r.ok ? [] : [r.error]));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatch(/^SUBSCRIPTION_ADDRESS_MISMATCH/);
+
+    const winnerAddress = results[0]?.ok ? addressA : addressB;
+    const user = await one<{ addr: string | null }>(
+      "SELECT subscription_address_id AS addr FROM public.users WHERE id = $1",
+      [userId],
+    );
+    expect(user.addr).toBe(winnerAddress);
+    const subs = await rows<{ n: number }>(
+      "SELECT COUNT(*)::int AS n FROM public.subscriptions WHERE user_id = $1 AND status = 'ACTIVE'",
+      [userId],
+    );
+    expect(subs[0]?.n).toBe(1);
   });
 });

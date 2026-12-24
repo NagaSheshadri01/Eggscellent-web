@@ -9,7 +9,8 @@ import {
 } from "./helpers";
 
 const EXPECTED_TABLES = 30;
-const EXPECTED_RPCS = 25;
+const EXPECTED_RPCS = 27;
+const ATOMIC_REMEDIATION_RPCS = ["rpc_initiate_wallet_topup", "rpc_create_subscription"] as const;
 const CLIENT_ROLES: TestRole[] = ["anon", "authenticated"];
 const TABLE_PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
 
@@ -120,8 +121,9 @@ describe("2. Privilege metadata gate", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("has 25 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
+  it("has 27 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
+    expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     const res = await pool.query<{
       oid: number;
       proname: string;
@@ -182,8 +184,9 @@ describe("3. Live penetration tests", () => {
     );
   });
 
-  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 25 rpc_* functions", async (role) => {
+  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 27 rpc_* functions", async (role) => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
+    expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     for (const fn of rpcs) {
       const args = fn.argTypes.map((t) => `NULL::${t}`).join(", ");
       await expectPgError(
@@ -235,6 +238,7 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'public' AND p.proname LIKE 'rpc\\_%'`);
     expect(f.rows).toHaveLength(EXPECTED_RPCS);
+    expect(f.rows.map((r) => r.proname)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     for (const row of f.rows) if (!row.ok) missing.push(`${row.proname}:EXECUTE`);
     expect(missing).toEqual([]);
   });
@@ -264,6 +268,26 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
     const claim = await svc.rpc("rpc_claim_outbox_batch");
     expect(claim.error).toBeNull();
     expect(claim.data).not.toBeUndefined();
+
+    // The two atomic remediation RPCs execute as service_role (reaching their own validation guard).
+    const topupProbe = await svc.rpc("rpc_initiate_wallet_topup", {
+      p_user_id: "00000000-0000-4000-8000-000000000000",
+      p_amount_paise: 100,
+      p_idempotency_key: "suite1-probe",
+    });
+    expect(topupProbe.error?.code).toBe("P0001");
+    expect(topupProbe.error?.message).toMatch(/^FORBIDDEN/);
+    const subProbe = await svc.rpc("rpc_create_subscription", {
+      p_user_id: "00000000-0000-4000-8000-000000000000",
+      p_variant_id: "00000000-0000-4000-8000-000000000000",
+      p_frequency: "DAILY",
+      p_quantity: 1,
+      p_handover_mode: "DOORSTEP_DROP",
+      p_start_date: "2999-01-01",
+      p_address_id: "00000000-0000-4000-8000-000000000000",
+    });
+    expect(subProbe.error?.code).toBe("P0001");
+    expect(subProbe.error?.message).toMatch(/^FORBIDDEN/);
 
     const variant = await pool.query<{ id: string }>(
       `SELECT id FROM public.product_variants WHERE NOT is_archived ORDER BY id LIMIT 1`,

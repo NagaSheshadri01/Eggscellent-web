@@ -701,6 +701,9 @@ isOneToOne: false
 "rpc_confirm_pg_order":
 { Args: { "p_amount_paise": number,"p_currency": string,"p_event_status"?: string,"p_pg_order_id": string,"p_pg_payment_id": string,"p_purpose": string,"p_ref_id": string }; Returns: Json
                            },
+"rpc_create_subscription":
+{ Args: { "p_address_id": string,"p_frequency": Database["public"]['Enums']["sub_freq_enum"],"p_handover_mode": Database["public"]['Enums']["handover_enum"],"p_quantity": number,"p_start_date": string,"p_user_id": string,"p_variant_id": string,"p_weekdays_mask"?: (number)[] }; Returns: Json
+                           },
 "rpc_db_hygiene_cleanup":
 { Args: { "p_batch_limit"?: number }; Returns: Json
                            },
@@ -712,6 +715,9 @@ isOneToOne: false
                            },
 "rpc_fanout_campaign":
 { Args: { "p_actor_user_id"?: string,"p_campaign_id": string }; Returns: Json
+                           },
+"rpc_initiate_wallet_topup":
+{ Args: { "p_amount_paise": number,"p_expiry_minutes"?: number,"p_idempotency_key": string,"p_user_id": string }; Returns: Json
                            },
 "rpc_pause_or_cancel_subscription":
 { Args: { "p_action": string,"p_effective_resume_date"?: string,"p_orphan_addon_action"?: string,"p_subscription_id": string,"p_user_id": string }; Returns: Json

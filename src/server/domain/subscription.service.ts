@@ -83,10 +83,6 @@ function notFound(): HttpError {
   return httpFromToken('NOT_FOUND');
 }
 
-function validation(message: string, status = 400): HttpError {
-  return new HttpError(status, 'VALIDATION_ERROR', message);
-}
-
 /** Interprets a `{ ok: false, error_code }` RPC payload; returns the payload when ok. */
 function unwrapRpc(data: Json | null): Record<string, Json | undefined> {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Subscription RPC returned an empty payload');
@@ -163,11 +159,6 @@ export async function getMorningContext(now: Date = new Date()): Promise<Morning
   };
 }
 
-function assertStartDate(date: string, ctx: MorningContext): void {
-  if (date <= ctx.today_ist) throw validation('The date must be in the future.');
-  if (date === ctx.d1_ist && ctx.is_past_cutoff) throw httpFromToken('CUTOFF_PASSED');
-}
-
 /* ----------------------------------------------------------------- loaders */
 
 interface UserRow {
@@ -216,17 +207,6 @@ async function loadOwnedSubscription(userId: string, subscriptionId: string): Pr
   if (error) throw new Error(`Subscription lookup failed: ${error.message}`);
   if (!data) throw notFound();
   return data;
-}
-
-async function loadVariantWithParent(variantId: string): Promise<{ variant: VariantRow; parent: ParentRow }> {
-  const db = getAdminClient();
-  const variantRes = await db.from('product_variants').select('*').eq('id', variantId).maybeSingle();
-  if (variantRes.error) throw new Error(`Variant lookup failed: ${variantRes.error.message}`);
-  if (!variantRes.data) throw notFound();
-  const parentRes = await db.from('parent_products').select('*').eq('id', variantRes.data.parent_product_id).maybeSingle();
-  if (parentRes.error) throw new Error(`Product lookup failed: ${parentRes.error.message}`);
-  if (!parentRes.data) throw notFound();
-  return { variant: variantRes.data, parent: parentRes.data };
 }
 
 async function loadMorningSlotId(): Promise<string | null> {
@@ -513,74 +493,24 @@ export async function getSubscriptionCalendarLedger(userId: string, daysCount: n
 
 /* ------------------------------------------------------------------ writes */
 
-function assertSubscribable(variant: VariantRow, parent: ParentRow): void {
-  if (variant.is_archived || parent.is_archived || !variant.allow_subscription) {
-    throw validation('This product is not available for subscription.', 422);
-  }
-  if (!variant.subscription_in_stock) throw httpFromToken('OUT_OF_STOCK');
-}
-
 export async function createCustomerSubscription(userId: string, input: CreateSubscriptionInput) {
   const db = getAdminClient();
-  const user = await loadUser(userId);
-  assertNotFrozen(user);
-
-  const ctx = await getMorningContext();
-  assertStartDate(input.start_date, ctx);
-
-  const address = await loadOwnedAddress(userId, input.address_id);
-  if (address.is_serviceable !== true) throw httpFromToken('OUT_OF_SERVICE_AREA');
-
-  const { variant, parent } = await loadVariantWithParent(input.variant_id);
-  assertSubscribable(variant, parent);
-
-  const [subsRes, addonsRes] = await Promise.all([
-    db.from('subscriptions').select('id, parent_product_id').eq('user_id', userId).in('status', ['ACTIVE', 'PAUSED']),
-    db
-      .from('subscription_ledger_overrides')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('override_type', 'ONE_TIME_ADDON')
-      .eq('is_materialized', false),
-  ]);
-  if (subsRes.error) throw new Error(`Subscription lookup failed: ${subsRes.error.message}`);
-  if (addonsRes.error) throw new Error(`Add-on lookup failed: ${addonsRes.error.message}`);
-  const existing = subsRes.data ?? [];
-
-  if (existing.some((s) => s.parent_product_id === variant.parent_product_id)) {
-    throw httpFromToken('DUPLICATE_SUBSCRIPTION');
-  }
-
-  const hasCommitments = existing.length > 0 || (addonsRes.data ?? []).length > 0;
-  if (hasCommitments && user.subscription_address_id && user.subscription_address_id !== input.address_id) {
-    throw httpFromToken('SUBSCRIPTION_ADDRESS_MISMATCH');
-  }
-  if (user.subscription_address_id !== input.address_id) {
-    const upd = await db
-      .from('users')
-      .update({ subscription_address_id: input.address_id, updated_at: new Date().toISOString() })
-      .eq('id', userId);
-    if (upd.error) throw new Error(`Canonical address update failed: ${upd.error.message}`);
-  }
-
-  const inserted = await db
-    .from('subscriptions')
-    .insert({
-      user_id: userId,
-      variant_id: variant.id,
-      parent_product_id: variant.parent_product_id,
-      frequency: input.frequency,
-      weekdays_mask: input.frequency === 'CUSTOM_WEEKDAYS' ? (input.weekdays_mask ?? null) : null,
-      quantity: input.quantity,
-      handover_mode: input.handover_mode,
-      start_date: input.start_date,
-      status: 'ACTIVE',
-      consecutive_skips: 0,
-    })
-    .select('*')
-    .single();
-  if (inserted.error) throw mapSubscriptionRpcError(inserted.error);
-  return { subscription: inserted.data, subscription_address_id: input.address_id };
+  const rpc = await db.rpc('rpc_create_subscription', {
+    p_user_id: userId,
+    p_variant_id: input.variant_id,
+    p_frequency: input.frequency,
+    p_quantity: input.quantity,
+    p_handover_mode: input.handover_mode,
+    p_start_date: input.start_date,
+    p_address_id: input.address_id,
+    ...(input.frequency === 'CUSTOM_WEEKDAYS' && input.weekdays_mask ? { p_weekdays_mask: input.weekdays_mask } : {}),
+  });
+  if (rpc.error) throw mapSubscriptionRpcError(rpc.error);
+  const result = unwrapRpc(rpc.data);
+  const subscriptionId = result.subscription_id;
+  if (typeof subscriptionId !== 'string') throw new Error('Subscription RPC returned no subscription_id');
+  const subscription = await loadOwnedSubscription(userId, subscriptionId);
+  return { subscription, subscription_address_id: input.address_id };
 }
 
 export async function updateCustomerSubscription(userId: string, subscriptionId: string, input: UpdateSubscriptionInput) {

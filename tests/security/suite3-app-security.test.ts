@@ -788,8 +788,6 @@ describe('Phase 3 pending-deletion account freeze (PRD-036, PRD-110)', () => {
 
   const frozen: [string, () => Promise<Response>][] = [
     ['POST /api/checkout/one-time', () => checkoutPOST(jreq('POST', '/api/checkout/one-time', BODIES.checkout))],
-    ['POST /api/subscriptions', () => subsPOST(jreq('POST', '/api/subscriptions', BODIES.subscription))],
-    ['POST /api/wallet/topup', () => topupPOST(jreq('POST', '/api/wallet/topup', BODIES.topup))],
     [
       'PUT /api/subscriptions/ledger (ONE_TIME_ADDON)',
       () =>
@@ -829,6 +827,22 @@ describe('Phase 3 pending-deletion RPC error contract (PRD-036, PRD-110)', () =>
     expect(await errorCodeOf(res)).toBe('ACCOUNT_DELETION_PENDING');
     expect(h.rpcCalls).toContain('rpc_pause_or_cancel_subscription');
   });
+
+  it.each([
+    ['POST /api/subscriptions', 'rpc_create_subscription', () => subsPOST(jreq('POST', '/api/subscriptions', BODIES.subscription))],
+    ['POST /api/wallet/topup', 'rpc_initiate_wallet_topup', () => topupPOST(jreq('POST', '/api/wallet/topup', BODIES.topup))],
+  ] as [string, string, () => Promise<Response>][])(
+    '%s maps atomic RPC ACCOUNT_DELETION_PENDING to 409 with zero writes',
+    async (_label, rpcName, call) => {
+      h.db.user = userRow({ deletion_requested_at: '2026-12-20T00:00:00.000Z', anonymized_at: null });
+      h.rpcError = 'ACCOUNT_DELETION_PENDING: Cancel account deletion request before proceeding';
+      const res = await call();
+      expect(res.status).toBe(409);
+      expect(await errorCodeOf(res)).toBe('ACCOUNT_DELETION_PENDING');
+      expect(h.rpcCalls).toEqual([rpcName]);
+      expect(h.writes).toHaveLength(0);
+    },
+  );
 
   it('PUT /api/subscriptions/address maps RPC ACCOUNT_DELETION_PENDING to 409', async () => {
     h.rpcError = 'ACCOUNT_DELETION_PENDING: Cancel account deletion request before updating address';

@@ -4,14 +4,13 @@ import { logError } from '@/server/http/redact';
 import { getPaymentGateway, isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import type { WalletTopupInput } from '@/shared/schemas/commerce';
-import type { Database } from '@/shared/types/database.types';
+import type { Database, Json } from '@/shared/types/database.types';
 
 type TopupRow = Database['public']['Tables']['wallet_topups']['Row'];
 type TxnRow = Database['public']['Tables']['wallet_transactions']['Row'];
 
 const DEFAULT_MAX_BALANCE_PAISE = 500000;
 const DEFAULT_LOW_BALANCE_PAISE = 15000;
-const TOPUP_TTL_MS = 15 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface WalletSummary {
@@ -179,131 +178,155 @@ export async function getCustomerWallet(
   };
 }
 
-async function findTopupByKey(key: string): Promise<TopupRow | null> {
+async function findTopupById(id: string, userId: string): Promise<TopupRow | null> {
   const { data, error } = await getAdminClient()
     .from('wallet_topups')
     .select('*')
-    .eq('idempotency_key', key)
+    .eq('id', id)
+    .eq('user_id', userId)
     .maybeSingle();
   if (error) throw new Error(`Top-up lookup failed: ${error.message}`);
   return data;
 }
 
+interface TopupPayload {
+  topupId: string;
+  amountPaise: number;
+  status: 'COMPLETED' | 'PENDING';
+  pgOrderId: string | null;
+  expiresAt: string;
+  replayed: boolean;
+}
+
+function parseTopupPayload(data: Json | null): TopupPayload {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Top-up RPC returned an empty payload');
+  const d = data as Record<string, Json | undefined>;
+  const { topup_id: topupId, amount_paise: amountPaise, status, pg_order_id: pgOrderId, expires_at: expiresAt } = d;
+  if (
+    typeof topupId !== 'string' ||
+    typeof amountPaise !== 'number' ||
+    (status !== 'COMPLETED' && status !== 'PENDING') ||
+    typeof expiresAt !== 'string'
+  ) {
+    throw new Error('Top-up RPC returned a malformed payload');
+  }
+  return {
+    topupId,
+    amountPaise,
+    status,
+    pgOrderId: typeof pgOrderId === 'string' ? pgOrderId : null,
+    expiresAt,
+    replayed: d.replayed === true,
+  };
+}
+
+/** Maps a `TOKEN: ...` RPC error to a fixed safe HttpError; unknown errors become plain Errors (500). */
+function mapTopupRpcError(err: { message?: string }): Error {
+  const message = err.message ?? '';
+  const token = /^([A-Z_]+):/.exec(message)?.[1];
+  switch (token) {
+    case 'CAP_EXCEEDED': {
+      const m = /committed=(\d+), max=(\d+)/.exec(message);
+      const committed = m ? Number(m[1]) : null;
+      const max = m ? Number(m[2]) : null;
+      return new HttpError(422, 'CAP_EXCEEDED', 'Wallet top-up exceeds maximum allowed wallet balance.', {
+        ...(committed !== null && max !== null
+          ? {
+              details: {
+                max_balance_paise: max,
+                current_committed_paise: committed,
+                remaining_headroom_paise: Math.max(0, max - committed),
+              },
+            }
+          : {}),
+      });
+    }
+    case 'ACCOUNT_DELETION_PENDING':
+      return new HttpError(409, 'ACCOUNT_DELETION_PENDING', 'Cancel your account deletion request before topping up your wallet.');
+    case 'TOPUP_NOT_PAYABLE':
+      return new HttpError(409, 'TOPUP_NOT_PAYABLE', 'This top-up can no longer be paid. Please start a new top-up.');
+    case 'CONFLICT':
+      return new HttpError(409, 'CONFLICT', 'This idempotency key is already in use.');
+    case 'FORBIDDEN':
+      return new HttpError(403, 'FORBIDDEN', 'You do not have access to this resource.');
+    case 'VALIDATION_ERROR':
+      return validationError('The top-up request is not valid.');
+    default:
+      return new Error(`Top-up RPC failed: ${message}`);
+  }
+}
+
 export async function initiateWalletTopup(userId: string, input: WalletTopupInput): Promise<WalletTopupResult> {
   const db = getAdminClient();
 
-  const { summary, committed, frozen } = await readBalances(userId);
-  if (frozen) {
-    throw new HttpError(
-      409,
-      'ACCOUNT_DELETION_PENDING',
-      'Cancel your account deletion request before topping up your wallet.',
-    );
-  }
-
-  let topup = await findTopupByKey(input.idempotency_key);
-  let replayed = false;
-
-  if (topup) {
-    if (topup.user_id !== userId) {
-      throw new HttpError(409, 'CONFLICT', 'This idempotency key is already in use.');
-    }
-    replayed = true;
-  } else {
-    if (committed + input.amount_paise > summary.max_balance_paise) {
-      throw new HttpError(422, 'CAP_EXCEEDED', 'Wallet top-up exceeds maximum allowed wallet balance.', {
-        details: {
-          max_balance_paise: summary.max_balance_paise,
-          current_committed_paise: committed,
-          remaining_headroom_paise: Math.max(0, summary.max_balance_paise - committed),
-        },
-      });
-    }
-    const inserted = await db
-      .from('wallet_topups')
-      .insert({
-        user_id: userId,
-        amount_paise: input.amount_paise,
-        idempotency_key: input.idempotency_key,
-        status: 'PENDING',
-        expires_at: new Date(Date.now() + TOPUP_TTL_MS).toISOString(),
-      })
-      .select('*')
-      .single();
-    if (inserted.error) {
-      if ((inserted.error as { code?: string }).code === '23505') {
-        const raced = await findTopupByKey(input.idempotency_key);
-        if (!raced || raced.user_id !== userId) {
-          throw new HttpError(409, 'CONFLICT', 'This idempotency key is already in use.');
-        }
-        topup = raced;
-        replayed = true;
-      } else {
-        throw new Error(`Top-up insert failed: ${inserted.error.message}`);
-      }
-    } else {
-      topup = inserted.data;
-    }
-  }
-  if (!topup) throw new Error('Top-up row missing');
+  const rpc = await db.rpc('rpc_initiate_wallet_topup', {
+    p_user_id: userId,
+    p_amount_paise: input.amount_paise,
+    p_idempotency_key: input.idempotency_key,
+    p_expiry_minutes: 15,
+  });
+  if (rpc.error) throw mapTopupRpcError(rpc.error);
+  const topup = parseTopupPayload(rpc.data);
+  const replayed = topup.replayed;
 
   if (topup.status === 'COMPLETED') {
     const live = await readBalances(userId);
     return {
-      topup_id: topup.id,
+      topup_id: topup.topupId,
       status: 'COMPLETED',
-      amount_paise: topup.amount_paise,
+      amount_paise: topup.amountPaise,
       pg_checkout: null,
       stub_settled: false,
       replayed: true,
       wallet: live.summary,
     };
   }
-  if (topup.status !== 'PENDING') {
-    throw new HttpError(409, 'TOPUP_NOT_PAYABLE', 'This top-up can no longer be paid. Please start a new top-up.');
-  }
 
   const gateway = getPaymentGateway();
-  let pgOrderId = topup.pg_order_id;
+  let pgOrderId = topup.pgOrderId;
   if (!pgOrderId) {
+    let created: string;
     try {
-      const created = await gateway.createOrder({
-        receipt: topup.id,
-        amountPaise: topup.amount_paise,
+      const order = await gateway.createOrder({
+        receipt: topup.topupId,
+        amountPaise: topup.amountPaise,
         currency: 'INR',
-        metadata: { purpose: 'WALLET_TOPUP', ref_id: topup.id, user_id: userId },
+        metadata: { purpose: 'WALLET_TOPUP', ref_id: topup.topupId, user_id: userId },
       });
-      pgOrderId = created.providerOrderId;
+      created = order.providerOrderId;
     } catch (err) {
-      logError('wallet: payment gateway createOrder failed', { topupId: topup.id, err });
+      logError('wallet: payment gateway createOrder failed', { topupId: topup.topupId, err });
       throw new HttpError(502, 'PAYMENT_GATEWAY_ERROR', 'Payment gateway is unavailable. Please retry.');
     }
+    // CAS: only the first writer persists pg_order_id; a concurrent loser adopts the winner's value.
     const updated = await db
       .from('wallet_topups')
-      .update({ pg_order_id: pgOrderId, updated_at: new Date().toISOString() })
-      .eq('id', topup.id)
+      .update({ pg_order_id: created, updated_at: new Date().toISOString() })
+      .eq('id', topup.topupId)
       .eq('user_id', userId)
+      .is('pg_order_id', null)
       .select('*')
-      .single();
+      .maybeSingle();
     if (updated.error) throw new Error(`Top-up pg_order_id update failed: ${updated.error.message}`);
-    topup = updated.data;
+    pgOrderId = updated.data?.pg_order_id ?? (await findTopupById(topup.topupId, userId))?.pg_order_id ?? null;
+    if (!pgOrderId) throw new Error('Top-up pg_order_id missing after update');
   }
 
   const pgCheckout = {
     provider: gateway.providerName,
     pg_order_id: pgOrderId,
-    amount_paise: topup.amount_paise,
+    amount_paise: topup.amountPaise,
     currency: 'INR' as const,
-    expires_at: topup.expires_at,
+    expires_at: topup.expiresAt,
   };
 
   if (isStubPaymentAllowed() && gateway.providerName === 'stub') {
     const { error } = await db.rpc('rpc_confirm_pg_order', {
       p_purpose: 'WALLET_TOPUP',
-      p_ref_id: topup.id,
+      p_ref_id: topup.topupId,
       p_pg_order_id: pgOrderId,
-      p_pg_payment_id: `stub_topup_${topup.id}`,
-      p_amount_paise: topup.amount_paise,
+      p_pg_payment_id: `stub_topup_${topup.topupId}`,
+      p_amount_paise: topup.amountPaise,
       p_currency: 'INR',
     });
     if (error) {
@@ -314,9 +337,9 @@ export async function initiateWalletTopup(userId: string, input: WalletTopupInpu
     }
     const live = await readBalances(userId);
     return {
-      topup_id: topup.id,
+      topup_id: topup.topupId,
       status: 'COMPLETED',
-      amount_paise: topup.amount_paise,
+      amount_paise: topup.amountPaise,
       pg_checkout: pgCheckout,
       stub_settled: true,
       replayed,
@@ -325,9 +348,9 @@ export async function initiateWalletTopup(userId: string, input: WalletTopupInpu
   }
 
   return {
-    topup_id: topup.id,
+    topup_id: topup.topupId,
     status: 'PENDING',
-    amount_paise: topup.amount_paise,
+    amount_paise: topup.amountPaise,
     pg_checkout: pgCheckout,
     stub_settled: false,
     replayed,

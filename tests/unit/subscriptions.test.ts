@@ -58,6 +58,50 @@ function builder(table: string) {
 
 const rpcCalls: Array<{ name: string; args: Row }> = [];
 let rpcImpl: (name: string, args: Row) => { data: unknown; error: { message: string } | null };
+type RpcResult = { data: unknown; error: { message: string } | null };
+const rpcFail = (message: string): RpcResult => ({ data: null, error: { message } });
+
+/** In-memory emulation of public.rpc_create_subscription (mirrors the SQL guard order). */
+function emulateCreateSubscription(args: Row): RpcResult {
+  const user = store.users!.find((u) => u.id === args.p_user_id);
+  if (!user) return rpcFail('FORBIDDEN: Customer account is inactive or ineligible');
+  if (user.deletion_requested_at) return rpcFail('ACCOUNT_DELETION_PENDING: Cancel account deletion request before subscribing');
+  const ist = new Date(Date.now() + 5.5 * 3600_000).toISOString();
+  const today = ist.slice(0, 10);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const cutoff = store.automation_schedules?.[0]?.run_time_ist ?? '22:00:00';
+  if (args.p_start_date <= today) return rpcFail('VALIDATION_ERROR: Subscription start_date must be after today');
+  if (args.p_start_date === tomorrow && ist.slice(11, 19) >= cutoff) return rpcFail('CUTOFF_PASSED: Morning cutoff time has passed for tomorrow');
+  const addr = store.addresses!.find((a) => a.id === args.p_address_id && a.user_id === args.p_user_id && !a.is_deleted);
+  if (!addr) return rpcFail('NOT_FOUND: Address not found for customer');
+  if (!addr.is_serviceable) return rpcFail('OUT_OF_SERVICE_AREA: Selected address is outside active delivery zones');
+  const variant = store.product_variants!.find((v) => v.id === args.p_variant_id);
+  if (!variant) return rpcFail('NOT_FOUND: Product variant not found');
+  const parent = store.parent_products!.find((p) => p.id === variant.parent_product_id);
+  if (variant.is_archived || !parent || parent.is_archived || !variant.allow_subscription) {
+    return rpcFail('VALIDATION_ERROR: Product variant is not eligible for subscriptions');
+  }
+  if (!variant.subscription_in_stock) return rpcFail('OUT_OF_STOCK: Product variant is currently out of stock for subscriptions');
+  const live = store.subscriptions!.filter((x) => x.user_id === args.p_user_id && ['ACTIVE', 'PAUSED'].includes(x.status));
+  if (live.some((x) => x.parent_product_id === variant.parent_product_id)) {
+    return rpcFail('DUPLICATE_SUBSCRIPTION: An active or paused subscription already exists for this product');
+  }
+  const addons = store.subscription_ledger_overrides!.filter(
+    (o) => o.user_id === args.p_user_id && o.override_type === 'ONE_TIME_ADDON' && !o.is_materialized,
+  );
+  if ((live.length > 0 || addons.length > 0) && user.subscription_address_id && user.subscription_address_id !== args.p_address_id) {
+    return rpcFail('SUBSCRIPTION_ADDRESS_MISMATCH: Selected address differs from your canonical subscription address');
+  }
+  user.subscription_address_id = args.p_address_id;
+  const row = {
+    id: nextId(), user_id: args.p_user_id, variant_id: args.p_variant_id, parent_product_id: variant.parent_product_id,
+    frequency: args.p_frequency, weekdays_mask: args.p_frequency === 'CUSTOM_WEEKDAYS' ? (args.p_weekdays_mask ?? null) : null,
+    quantity: args.p_quantity, handover_mode: args.p_handover_mode, start_date: args.p_start_date, status: 'ACTIVE', consecutive_skips: 0,
+  };
+  store.subscriptions!.push(row);
+  return { data: { ok: true, subscription_id: row.id, subscription_address_id: args.p_address_id, status: 'ACTIVE' }, error: null };
+}
+
 vi.mock('@/server/supabase/adminClient', () => ({
   getAdminClient: () => ({
     from: builder,
@@ -152,8 +196,9 @@ beforeEach(() => {
   store.automation_schedules = [{ job_key: 'MORNING_CUTOFF', run_time_ist: '22:00:00' }];
   store.wallets = [{ user_id: ME, available_balance_paise: 50000, locked_balance_paise: 0 }];
   store.cms_and_settings = [];
-  rpcImpl = (name) => {
+  rpcImpl = (name, args) => {
     if (name === 'rpc_calculate_order_quote') return { data: QUOTE, error: null };
+    if (name === 'rpc_create_subscription') return emulateCreateSubscription(args);
     return { data: { ok: true }, error: null };
   };
 });
@@ -241,6 +286,28 @@ describe('POST /api/subscriptions', () => {
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(body.subscription).toMatchObject({ status: 'ACTIVE', consecutive_skips: 0, parent_product_id: PARENT, user_id: ME });
     expect(store.users![0]!.subscription_address_id).toBe(ADDR);
+    expect(body.subscription_address_id).toBe(ADDR);
+    expect(rpcCalls).toHaveLength(1);
+    expect(rpcCalls[0]).toEqual({
+      name: 'rpc_create_subscription',
+      args: { p_user_id: ME, p_variant_id: VARIANT, p_frequency: 'DAILY', p_quantity: 2, p_handover_mode: 'DOORSTEP_DROP', p_start_date: '2026-12-26', p_address_id: ADDR },
+    });
+  });
+
+  it('forwards p_weekdays_mask only for CUSTOM_WEEKDAYS', async () => {
+    const res = await post(createBody({ frequency: 'CUSTOM_WEEKDAYS', weekdays_mask: [1, 3] }));
+    expect(res.status).toBe(201);
+    expect(rpcCalls[0]?.args.p_weekdays_mask).toEqual([1, 3]);
+    expect((await json(res)).subscription.weekdays_mask).toEqual([1, 3]);
+  });
+
+  it('never leaks SQL from unknown RPC failures (500) and maps FORBIDDEN to 403', async () => {
+    rpcImpl = () => rpcFail('relation "public.subscriptions" does not exist');
+    const res = await post(createBody());
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await json(res))).not.toMatch(/public\.subscriptions/);
+    rpcImpl = () => rpcFail('FORBIDDEN: Customer account is inactive or ineligible');
+    expect((await post(createBody())).status).toBe(403);
   });
 
   it('rejects duplicate parent product', async () => {

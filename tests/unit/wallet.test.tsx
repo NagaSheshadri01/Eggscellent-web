@@ -50,6 +50,7 @@ function builder(table: string) {
     insert: (payload: Row) => ((state.op = 'insert'), (state.payload = payload), q),
     update: (payload: Row) => ((state.op = 'update'), (state.payload = payload), q),
     eq: (col: string, v: unknown) => (state.filters.push((r) => r[col] === v), q),
+    is: (col: string, v: unknown) => (state.filters.push((r) => r[col] === v), q),
     gt: (col: string, v: string) => (state.filters.push((r) => (r[col] as string) > v), q),
     in: (col: string, vs: unknown[]) => (state.filters.push((r) => vs.includes(r[col])), q),
     or: (expr: string) => {
@@ -69,12 +70,60 @@ function builder(table: string) {
   return q;
 }
 
+
+const rpcFail = (message: string) => ({ data: null, error: { message } });
+
+/** In-memory emulation of public.rpc_initiate_wallet_topup (mirrors the SQL guard order). */
+function emulateInitiateTopup(args: Record<string, any>) {
+  const user = store.users?.find((u) => u.id === args.p_user_id);
+  if (!user) return rpcFail('FORBIDDEN: Customer account is inactive or ineligible');
+  if (user.deletion_requested_at || user.anonymized_at) {
+    return rpcFail('ACCOUNT_DELETION_PENDING: Cancel account deletion request before topping up wallet');
+  }
+  const topups = (store.wallet_topups ??= []);
+  const existing = topups.find((t) => t.idempotency_key === args.p_idempotency_key);
+  if (existing) {
+    if (existing.user_id !== args.p_user_id) return rpcFail('CONFLICT: Idempotency key already used');
+    if (['FAILED', 'EXPIRED'].includes(existing.status)) {
+      return rpcFail('TOPUP_NOT_PAYABLE: This top-up attempt has expired or failed');
+    }
+    return {
+      data: {
+        ok: true, replayed: true, topup_id: existing.id, amount_paise: existing.amount_paise,
+        status: existing.status, pg_order_id: existing.pg_order_id, expires_at: existing.expires_at,
+      },
+      error: null,
+    };
+  }
+  const wallet = store.wallets?.find((w) => w.user_id === args.p_user_id);
+  const max = store.cms_and_settings?.find((c) => c.key === 'wallet_caps')?.value_json?.global_max_wallet_balance_paise ?? 500000;
+  const nowIso = new Date().toISOString();
+  const pending = topups
+    .filter((t) => t.user_id === args.p_user_id && t.status === 'PENDING' && t.expires_at > nowIso)
+    .reduce((sum, t) => sum + t.amount_paise, 0);
+  const committed = (wallet?.available_balance_paise ?? 0) + (wallet?.locked_balance_paise ?? 0) + pending;
+  if (committed + args.p_amount_paise > max) {
+    return rpcFail(`CAP_EXCEEDED: Wallet top-up exceeds maximum allowed balance (committed=${committed}, max=${max})`);
+  }
+  const row = {
+    id: nextId(), user_id: args.p_user_id, amount_paise: args.p_amount_paise, status: 'PENDING',
+    idempotency_key: args.p_idempotency_key, pg_order_id: null, pg_payment_id: null,
+    expires_at: new Date(Date.now() + args.p_expiry_minutes * 60_000).toISOString(),
+  };
+  topups.push(row);
+  return {
+    data: { ok: true, replayed: false, topup_id: row.id, amount_paise: row.amount_paise, status: 'PENDING', pg_order_id: null, expires_at: row.expires_at },
+    error: null,
+  };
+}
+
 const rpcCalls: Array<{ name: string; args: Record<string, any> }> = [];
 vi.mock('@/server/supabase/adminClient', () => ({
   getAdminClient: () => ({
     from: builder,
     rpc: async (name: string, args: Record<string, any>) => {
       rpcCalls.push({ name, args });
+      if (name === 'rpc_initiate_wallet_topup') return emulateInitiateTopup(args);
       if (name === 'rpc_confirm_pg_order') {
         const topup = store.wallet_topups?.find((t) => t.id === args.p_ref_id);
         if (topup) {
@@ -250,6 +299,29 @@ describe('POST /api/wallet/topup', () => {
       p_amount_paise: 50000,
     });
     expect(store.wallet_topups![0]?.pg_order_id).toMatch(/^stub_order_/);
+    expect(rpcCalls[0]).toEqual({
+      name: 'rpc_initiate_wallet_topup',
+      args: { p_user_id: ME, p_amount_paise: 50000, p_idempotency_key: 'topup-key-0001', p_expiry_minutes: 15 },
+    });
+  });
+
+  it('never overwrites an existing pg_order_id and skips createOrder on a PENDING replay', async () => {
+    gateway = { ...new StubPaymentGateway(), providerName: 'razorpay', createOrder: async () => ({ providerOrderId: 'rzp_first', amountPaise: 50000, currency: 'INR' as const }) } as unknown as IPaymentGateway;
+    expect((await topupPOST(topupReq(body()))).status).toBe(201);
+    const spy = vi.fn();
+    gateway = { ...gateway, createOrder: spy } as unknown as IPaymentGateway;
+    const res = await topupPOST(topupReq(body()));
+    expect(res.status).toBe(200);
+    expect((await json(res)).pg_checkout.pg_order_id).toBe('rzp_first');
+    expect(spy).not.toHaveBeenCalled();
+    expect(store.wallet_topups![0]?.pg_order_id).toBe('rzp_first');
+  });
+
+  it('maps RPC FORBIDDEN to 403', async () => {
+    store.users = [];
+    const forbidden = await topupPOST(topupReq(body()));
+    expect(forbidden.status).toBe(403);
+    expect((await json(forbidden)).error.code).toBe('FORBIDDEN');
   });
 
   it.each([undefined, 'production'])('fails closed 503 PAYMENT_GATEWAY_UNAVAILABLE when APP_ENV=%s', async (env) => {
@@ -325,7 +397,7 @@ describe('POST /api/wallet/topup', () => {
     expect((await json(res)).error.code).toBe('PAYMENT_GATEWAY_ERROR');
     expect(store.wallet_topups![0]?.pg_order_id).toBeNull();
     expect(logError).toHaveBeenCalled();
-    expect(rpcCalls).toHaveLength(0);
+    expect(rpcCalls.map((c) => c.name)).toEqual(['rpc_initiate_wallet_topup']);
   });
 
   it('403 ORIGIN_MISMATCH, 413 PAYLOAD_TOO_LARGE, 400 on bad bodies', async () => {
