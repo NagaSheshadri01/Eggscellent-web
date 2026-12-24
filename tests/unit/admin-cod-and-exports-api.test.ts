@@ -4,6 +4,7 @@ type Row = Record<string, any>;
 const store: Record<string, Row[]> = {};
 const selects: Array<{ table: string; cols: string | undefined }> = [];
 const pageQueries: Array<{ table: string; limit: number | undefined; gt: unknown }> = [];
+const inCalls: Array<{ table: string; col: string; size: number }> = [];
 const rpcCalls: Array<{ fn: string; args: Row }> = [];
 const audits: Row[] = [];
 let rpcResult: { data: unknown; error: { message: string } | null } = { data: null, error: null };
@@ -23,7 +24,7 @@ function builder(table: string) {
   const q: any = {
     select: (c?: string) => (selects.push({ table, cols: c }), (cols = c ? c.split(',').map((x) => x.trim()) : null), q),
     eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
-    in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), q),
+    in: (c: string, vs: unknown[]) => (inCalls.push({ table, col: c, size: vs.length }), filters.push((r) => vs.includes(r[c])), q),
     not: (c: string, _op: string, v: unknown) => (filters.push((r) => r[c] !== v), q),
     gte: (c: string, v: string) => (filters.push((r) => r[c] >= v), q),
     lt: (c: string, v: string) => (filters.push((r) => r[c] < v), q),
@@ -85,7 +86,7 @@ const order = (id: string, over: Row = {}): Row => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  rpcCalls.length = 0; selects.length = 0; pageQueries.length = 0; audits.length = 0;
+  rpcCalls.length = 0; inCalls.length = 0; selects.length = 0; pageQueries.length = 0; audits.length = 0;
   role = 'SUPER_ADMIN';
   rpcResult = { data: { ok: true }, error: null };
   requireApiRole.mockImplementation(async (_r: Request, allowed: string[]) => {
@@ -269,6 +270,34 @@ describe('GET /api/admin/orders/gstr1-export', () => {
     expect(pageQueries.filter((p) => p.table === 'order_items').every((p) => (p.limit ?? 0) <= 500)).toBe(true);
   });
 
+  it('chunks order_items .in() to <= 100 ids and keyset-paginates 550 items without truncation', async () => {
+    store.orders = Array.from({ length: 150 }, (_, i) => order(uuid(i + 1), { invoice_number: `EG/2026-27/${String(i + 1).padStart(5, '0')}` }));
+    // First 100-order chunk: 550 items (5 each for the first 50 orders, 5 for... => 110 orders would exceed); use 5x100 + 50 extra.
+    const items: Row[] = [];
+    let n = 0;
+    for (let i = 1; i <= 100; i += 1) {
+      const count = i <= 50 ? 6 : 5;
+      for (let k = 0; k < count; k += 1) {
+        n += 1;
+        items.push({ id: `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`, order_id: uuid(i), hsn_code_snapshot: '0407', quantity: 1, oos_refunded_qty: 0 });
+      }
+    }
+    expect(items).toHaveLength(550);
+    store.order_items = items;
+    const res = await get({ from_date: DATE, to_date: DATE });
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split('\r\n');
+    expect(lines).toHaveLength(151);
+    const itemIn = inCalls.filter((c) => c.table === 'order_items' && c.col === 'order_id');
+    expect(itemIn.length).toBeGreaterThanOrEqual(3);
+    expect(itemIn.every((c) => c.size <= 100)).toBe(true);
+    const itemPages = pageQueries.filter((p) => p.table === 'order_items');
+    expect(itemPages.every((p) => (p.limit ?? 0) <= 500)).toBe(true);
+    expect(itemPages.some((p) => p.gt !== undefined)).toBe(true);
+    const packs = lines.slice(1).reduce((sum, l) => sum + Number(l.split(',')[6]), 0);
+    expect(packs).toBe(550);
+  });
+
   it('rejects >92d, honors IST bounds, 403 for staff with zero DB calls', async () => {
     expect((await get({ from_date: '2026-01-01', to_date: '2026-12-31' })).status).toBe(400);
     store.orders = [order(uuid(1), { delivered_at: '2026-12-23T18:29:59Z' }), order(uuid(2), { delivered_at: '2026-12-23T18:30:00Z' })];
@@ -320,6 +349,22 @@ describe('GET /api/admin/orders/shift-sheet', () => {
     expect(pages).toHaveLength(2);
     expect(pages.every((p) => (p.limit ?? 0) <= 500)).toBe(true);
     expect(pages[1]?.gt).toBe(uuid(500));
+  });
+
+  it('chunks users .in() lookups to <= 100 ids and renders all 125 customers', async () => {
+    const custId = (i: number) => `cccccccc-cccc-4ccc-8ccc-${String(i).padStart(12, '0')}`;
+    store.users = [
+      ...(store.users ?? []),
+      ...Array.from({ length: 125 }, (_, i) => ({ id: custId(i + 100), full_name: `Cust${i + 100}`, phone: `+9199${String(i + 100).padStart(8, '0')}`, role: 'CUSTOMER', is_active: true })),
+    ];
+    store.orders = Array.from({ length: 125 }, (_, i) => order(uuid(i + 1), { status: 'CONFIRMED', user_id: custId(i + 100), assigned_partner_id: null }));
+    const text = await (await get({ delivery_date: DATE })).text();
+    expect(text.trim().split('\r\n')).toHaveLength(126);
+    for (let i = 100; i < 225; i += 1) expect(text).toContain(`Cust${i},'+9199${String(i).padStart(8, '0')}`);
+    const userIn = inCalls.filter((c) => c.table === 'users' && c.col === 'id');
+    expect(userIn.length).toBeGreaterThanOrEqual(2);
+    expect(userIn.every((c) => c.size <= 100)).toBe(true);
+    noPinSelected();
   });
 
   it('rejects unknown keys and customers', async () => {

@@ -18,6 +18,23 @@ export function parseInrToPaise(raw: string): number | null {
   return Number.isSafeInteger(paise) ? paise : null;
 }
 
+export function formatWalletAdjustmentOutcome(
+  payload: { idempotent_replay?: boolean; direction?: string; amount_paise?: number } | null | undefined,
+  fallbackDirection: 'CREDIT' | 'DEBIT',
+  fallbackAmountPaise: number,
+): { isReplay: boolean; message: string } {
+  if (payload?.idempotent_replay === true) {
+    return {
+      isReplay: true,
+      message:
+        'Idempotent replay — this wallet adjustment was already processed earlier; no additional balance change was made.',
+    };
+  }
+  const direction = payload?.direction === 'DEBIT' || payload?.direction === 'CREDIT' ? payload.direction : fallbackDirection;
+  const amountPaise = typeof payload?.amount_paise === 'number' ? payload.amount_paise : fallbackAmountPaise;
+  return { isReplay: false, message: `${direction === 'DEBIT' ? 'Debited' : 'Credited'} ${formatInr(amountPaise)} successfully.` };
+}
+
 const input = 'mt-1 rounded-md border border-line px-2 py-2 text-sm font-normal';
 
 function newKey(): string {
@@ -58,7 +75,7 @@ export function ManualWalletModal({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ isReplay: boolean; message: string } | null>(null);
   const keyRef = useRef<{ sig: string; key: string } | null>(null);
 
   const loadAudit = useCallback(async (query: string | null) => {
@@ -123,7 +140,13 @@ export function ManualWalletModal({
         body: JSON.stringify({ ...payload, idempotency_key: keyRef.current.key }),
       });
       if (res.ok) {
-        setNotice(`${direction === 'DEBIT' ? 'Debited' : 'Credited'} ${formatInr(amountPaise)}.`);
+        keyRef.current = null;
+        const data = (await res.json().catch(() => null)) as {
+          idempotent_replay?: boolean;
+          direction?: string;
+          amount_paise?: number;
+        } | null;
+        setNotice(formatWalletAdjustmentOutcome(data, direction, amountPaise));
         setAmount('');
         setReason('');
         setExternalRef('');
@@ -288,9 +311,15 @@ export function ManualWalletModal({
           </p>
         ) : null}
         {notice ? (
-          <p role="status" className="mt-3 rounded-md bg-pale-green p-2 text-sm font-semibold">
-            {notice}
-          </p>
+          notice.isReplay ? (
+            <p role="alert" className="mt-3 rounded-md border-2 border-amber-700 bg-amber-100 p-2 text-sm font-bold text-amber-950">
+              {notice.message}
+            </p>
+          ) : (
+            <p role="status" className="mt-3 rounded-md bg-pale-green p-2 text-sm font-semibold">
+              {notice.message}
+            </p>
+          )
         ) : null}
 
         <div className="mt-4 flex justify-end gap-2">

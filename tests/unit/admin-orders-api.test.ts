@@ -311,6 +311,48 @@ describe('POST /api/admin/orders/assign', () => {
     expect(rpcCalls[0]!.args.p_ip_address).toBe('203.0.113.9');
   });
 
+  it('continues route numbering per (date, slot) shift across waves', async () => {
+    const SLOT_B = '22222222-2222-4222-8222-222222222222';
+    store.orders = [
+      order(1, { status: 'ASSIGNED', assigned_partner_id: PARTNER, delivery_date: '2026-06-15', route_sequence: 1 }),
+      order(2, { status: 'ASSIGNED', assigned_partner_id: PARTNER, delivery_date: '2026-06-15', route_sequence: 2 }),
+      order(3, { status: 'OUT_FOR_DELIVERY', assigned_partner_id: PARTNER, delivery_date: '2026-06-15', route_sequence: 3 }),
+      order(4, { delivery_date: '2026-06-15' }),
+      order(5, { delivery_date: '2026-06-15' }),
+      order(6, { delivery_date: '2026-06-15', slot_id: SLOT_B }),
+    ];
+    const res = await assignPOST(
+      postReq('/assign', { partner_id: PARTNER, assignments: [{ order_id: oid(4) }, { order_id: oid(5) }, { order_id: oid(6) }] }),
+    );
+    expect(res.status).toBe(200);
+    const seq = Object.fromEntries((rpcCalls[0]!.args.p_assignments as Row[]).map((a) => [a.order_id, a.route_sequence]));
+    expect([seq[oid(4)], seq[oid(5)]].sort()).toEqual([4, 5]);
+    expect(seq[oid(6)]).toBe(1);
+  });
+
+  it('orders active zones by id and returns 409 NO_ACTIVE_SERVICE_ZONE with zero RPC when none exist', async () => {
+    store.service_zones = [{ id: 'z', hub_lat: 17.4, hub_lng: 78.4, is_active: false }];
+    const res = await assignPOST(postReq('/assign', { partner_id: PARTNER, assignments: [{ order_id: oid(1) }] }));
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('NO_ACTIVE_SERVICE_ZONE');
+    expect(rpcCalls).toHaveLength(0);
+
+    store.service_zones = [
+      { id: 'z-b', hub_lat: 1, hub_lng: 1, is_active: true },
+      { id: 'z-a', hub_lat: 17.4, hub_lng: 78.4, is_active: true },
+    ];
+    const ok = await assignPOST(
+      postReq('/assign', { partner_id: PARTNER, assignments: [{ order_id: oid(3) }, { order_id: oid(1) }, { order_id: oid(2) }] }),
+    );
+    expect(ok.status).toBe(200);
+    // z-a (id ASC first) is the Hub Pin -> order 1 is nearest.
+    expect(rpcCalls[0]!.args.p_assignments).toEqual([
+      { order_id: oid(3), route_sequence: 3 },
+      { order_id: oid(1), route_sequence: 1 },
+      { order_id: oid(2), route_sequence: 2 },
+    ]);
+  });
+
   it.each([
     ['VALIDATION_ERROR: Target user must be an active DELIVERY_PARTNER', 400, 'VALIDATION_ERROR'],
     ['ALREADY_DELIVERED: Order EG-26KAB5 is already DELIVERED', 409, 'ALREADY_DELIVERED'],

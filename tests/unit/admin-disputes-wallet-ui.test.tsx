@@ -20,7 +20,7 @@ import { AdminOrdersClient } from '@/components/admin/AdminOrdersClient';
 import type { AdminOrdersData } from '@/components/admin/AdminOrdersClient';
 import { DisputeOrderCard, DisputesClient } from '@/components/admin/DisputesClient';
 import type { AdminDisputesData, DisputeOrder } from '@/components/admin/DisputesClient';
-import { DEBIT_FIRST_SOP_BANNER, ManualWalletModal, parseInrToPaise } from '@/components/admin/ManualWalletModal';
+import { DEBIT_FIRST_SOP_BANNER, formatWalletAdjustmentOutcome, ManualWalletModal, parseInrToPaise } from '@/components/admin/ManualWalletModal';
 import type { AdminWalletAuditResult } from '@/components/admin/ManualWalletModal';
 
 const dispute = (over: Record<string, unknown> = {}): DisputeOrder =>
@@ -177,5 +177,22 @@ describe('AdminOrdersClient Manual Wallet Adjust button', () => {
   it('shows for SUPER_ADMIN only', () => {
     expect(render('SUPER_ADMIN')).toContain('Manual Wallet Adjust');
     expect(render('OPERATIONS_STAFF')).not.toContain('Manual Wallet Adjust');
+  });
+});
+
+describe('formatWalletAdjustmentOutcome', () => {
+  it('warns on idempotent replay that no additional balance change occurred', () => {
+    const r = formatWalletAdjustmentOutcome({ idempotent_replay: true }, 'DEBIT', 5000);
+    expect(r.isReplay).toBe(true);
+    expect(r.message).toContain('Idempotent replay');
+    expect(r.message).toContain('no additional balance change');
+  });
+
+  it('reports a fresh adjustment with the formatted INR amount', () => {
+    const debit = formatWalletAdjustmentOutcome({ idempotent_replay: false }, 'DEBIT', 12550);
+    expect(debit).toEqual({ isReplay: false, message: expect.stringMatching(/^Debited .*125\.50 successfully\.$/) });
+    const credit = formatWalletAdjustmentOutcome(null, 'CREDIT', 100);
+    expect(credit.isReplay).toBe(false);
+    expect(credit.message).toMatch(/^Credited .*1\.00 successfully\.$/);
   });
 });

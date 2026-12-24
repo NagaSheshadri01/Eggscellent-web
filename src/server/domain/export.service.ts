@@ -14,6 +14,8 @@ import { addIstDays, formatIstDate } from '@/shared/utils/istTime';
 import { paiseToRupeesString } from '@/shared/utils/money';
 
 export const EXPORT_KEYSET_PAGE_SIZE = 500 as const;
+export const EXPORT_IN_CHUNK_SIZE = 100 as const;
+export const EXPORT_ITEMS_PAGE_SIZE = 500 as const;
 export const PLACE_OF_SUPPLY = '36-Telangana' as const;
 const MAX_EXPORT_PAGES = 200;
 
@@ -188,9 +190,11 @@ export async function getShiftCodOverview(query: Pick<CodShiftQuery, 'partner_id
   const settlerIds = [...new Set(waves.map((w) => w.settled_by))];
   const settlers = new Map<string, string>();
   if (settlerIds.length > 0) {
-    const res = await db.from('users').select('id, full_name').in('id', settlerIds);
-    if (res.error) throw dbError(res.error);
-    for (const u of res.data ?? []) settlers.set(u.id, u.full_name);
+    for (const ids of chunkArray(settlerIds, EXPORT_IN_CHUNK_SIZE)) {
+      const res = await db.from('users').select('id, full_name').in('id', ids);
+      if (res.error) throw dbError(res.error);
+      for (const u of res.data ?? []) settlers.set(u.id, u.full_name);
+    }
   }
   const settlement_waves = waves.map((w) => ({ ...w, settled_by_name: settlers.get(w.settled_by) ?? null }));
 
@@ -250,11 +254,11 @@ interface CsvExportResult {
   row_count: number;
 }
 
-const chunk = <T>(items: readonly T[], size: number): T[][] => {
+export function chunkArray<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
-};
+}
 
 interface ItemRow {
   order_id: string;
@@ -265,12 +269,25 @@ interface ItemRow {
   oos_refunded_qty: number;
 }
 
-async function loadOrderItems(orderIds: string[], columns: string): Promise<Array<Partial<ItemRow> & { order_id: string; quantity: number; oos_refunded_qty: number }>> {
-  const out: Array<Partial<ItemRow> & { order_id: string; quantity: number; oos_refunded_qty: number }> = [];
-  for (const ids of chunk(orderIds, EXPORT_KEYSET_PAGE_SIZE)) {
-    const res = await getAdminClient().from('order_items').select(columns).in('order_id', ids);
-    if (res.error) throw dbError(res.error);
-    out.push(...((res.data ?? []) as unknown as typeof out));
+type LoadedItem = Partial<ItemRow> & { order_id: string; quantity: number; oos_refunded_qty: number };
+
+async function loadOrderItems(orderIds: string[], columns: string): Promise<LoadedItem[]> {
+  const out: LoadedItem[] = [];
+  const db = getAdminClient();
+  for (const ids of chunkArray([...new Set(orderIds)], EXPORT_IN_CHUNK_SIZE)) {
+    let lastItemId: string | null = null;
+    for (let page = 0; page < MAX_EXPORT_PAGES; page += 1) {
+      let q = db.from('order_items').select(`id, ${columns}`).in('order_id', ids);
+      if (lastItemId !== null) q = q.gt('id', lastItemId);
+      const res = await q.order('id', { ascending: true }).limit(EXPORT_ITEMS_PAGE_SIZE);
+      if (res.error) throw dbError(res.error);
+      const rows = (res.data ?? []) as unknown as Array<LoadedItem & { id?: string }>;
+      out.push(...rows);
+      if (rows.length < EXPORT_ITEMS_PAGE_SIZE) break;
+      const trailing: string | undefined = rows[rows.length - 1]?.id;
+      if (typeof trailing !== 'string') break;
+      lastItemId = trailing;
+    }
   }
   return out;
 }
@@ -396,14 +413,18 @@ export async function generateShiftSheetCsvExport(
     );
     const slotIds = [...new Set(rows.map((r) => r.slot_id))];
     const personIds = [...new Set(rows.flatMap((r) => [r.user_id, r.assigned_partner_id]).filter((x): x is string => !!x))];
-    const [slotRes, peopleRes] = await Promise.all([
-      db.from('delivery_slots').select('id, name').in('id', slotIds),
-      db.from('users').select('id, full_name, phone').in('id', personIds),
-    ]);
-    if (slotRes.error) throw dbError(slotRes.error);
-    if (peopleRes.error) throw dbError(peopleRes.error);
-    const slots = new Map((slotRes.data ?? []).map((s) => [s.id, s.name]));
-    const people = new Map((peopleRes.data ?? []).map((u) => [u.id, u]));
+    const slots = new Map<string, string>();
+    const people = new Map<string, { id: string; full_name: string; phone: string }>();
+    for (const ids of chunkArray(slotIds, EXPORT_IN_CHUNK_SIZE)) {
+      const slotRes = await db.from('delivery_slots').select('id, name').in('id', ids);
+      if (slotRes.error) throw dbError(slotRes.error);
+      for (const s of slotRes.data ?? []) slots.set(s.id, s.name);
+    }
+    for (const ids of chunkArray(personIds, EXPORT_IN_CHUNK_SIZE)) {
+      const peopleRes = await db.from('users').select('id, full_name, phone').in('id', ids);
+      if (peopleRes.error) throw dbError(peopleRes.error);
+      for (const u of peopleRes.data ?? []) people.set(u.id, u);
+    }
 
     for (const r of rows) {
       const lines = items.filter((i) => i.order_id === r.id);

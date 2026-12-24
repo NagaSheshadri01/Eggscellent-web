@@ -256,33 +256,80 @@ function snapshotCoords(snapshot: unknown): { lat: number | null; lng: number | 
   return { lat: num(s.lat), lng: num(s.lng) };
 }
 
-async function resolveRouteSequences(assignments: readonly Assignment[]): Promise<Assignment[]> {
+async function resolveRouteSequences(partnerId: string, assignments: readonly Assignment[]): Promise<Assignment[]> {
   const missing = assignments.filter((a) => a.route_sequence === undefined);
-  if (missing.length === 0) return [...assignments];
+  if (missing.length === 0) return assignments.map((a) => ({ ...a }));
 
   const db = getAdminClient();
   const [ordersRes, zonesRes] = await Promise.all([
-    db.from('orders').select('id, address_snapshot').in('id', missing.map((a) => a.order_id)),
-    db.from('service_zones').select('hub_lat, hub_lng').eq('is_active', true),
+    db
+      .from('orders')
+      .select('id, address_snapshot, delivery_date, slot_id')
+      .in('id', assignments.map((a) => a.order_id)),
+    db.from('service_zones').select('id, hub_lat, hub_lng').eq('is_active', true).order('id', { ascending: true }),
   ]);
   if (ordersRes.error) throw new Error(`Assign orders read failed: ${ordersRes.error.message}`);
   if (zonesRes.error) throw new Error(`Assign hub read failed: ${zonesRes.error.message}`);
 
-  const zone = (zonesRes.data ?? [])[0];
-  if (!zone) return [...assignments];
-  const stops = (ordersRes.data ?? []).map((o) => ({ id: o.id, ...snapshotCoords(o.address_snapshot) }));
-  const seq = new Map(
-    computeNearestNeighborRoute({ lat: zone.hub_lat, lng: zone.hub_lng }, stops).map((s) => [s.id, s.route_sequence]),
-  );
-  // Explicit sequences are preserved; computed ones fill the remaining positions in route order.
-  const taken = new Set(assignments.flatMap((a) => (a.route_sequence !== undefined ? [a.route_sequence] : [])));
-  const ordered = [...seq.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+  const zones = (zonesRes.data ?? []).filter((z) => Number.isFinite(z.hub_lat) && Number.isFinite(z.hub_lng));
+  const defaultZone = zones[0];
+  if (!defaultZone) {
+    throw new HttpError(
+      409,
+      'NO_ACTIVE_SERVICE_ZONE',
+      'No active service zone Hub Pin is configured for automatic route sequencing.',
+    );
+  }
+  const zoneFor = (snapshot: unknown) => {
+    const zid = ((snapshot ?? {}) as Record<string, unknown>).service_zone_id;
+    return (typeof zid === 'string' ? zones.find((z) => z.id === zid) : undefined) ?? defaultZone;
+  };
+
+  const orderById = new Map((ordersRes.data ?? []).map((o) => [o.id, o]));
+  const groups = new Map<string, { date: string; slot: string; ids: string[]; explicit: number[] }>();
+  for (const a of assignments) {
+    const o = orderById.get(a.order_id);
+    if (!o) continue;
+    const key = `${o.delivery_date}::${o.slot_id}`;
+    const g = groups.get(key) ?? { date: o.delivery_date, slot: o.slot_id, ids: [], explicit: [] };
+    if (a.route_sequence === undefined) g.ids.push(a.order_id);
+    else g.explicit.push(a.route_sequence);
+    groups.set(key, g);
+  }
+
+  const inBatch = new Set(assignments.map((a) => a.order_id));
   const computed = new Map<string, number>();
-  let next = 1;
-  for (const id of ordered) {
-    while (taken.has(next)) next += 1;
-    computed.set(id, next);
-    next += 1;
+  for (const g of groups.values()) {
+    if (g.ids.length === 0) continue;
+    const existingRes = await db
+      .from('orders')
+      .select('id, route_sequence')
+      .eq('assigned_partner_id', partnerId)
+      .eq('delivery_date', g.date)
+      .eq('slot_id', g.slot)
+      .in('status', ['ASSIGNED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+    if (existingRes.error) throw new Error(`Assign existing route read failed: ${existingRes.error.message}`);
+    const existing = (existingRes.data ?? []).filter((r) => !inBatch.has(r.id));
+    const taken = new Set<number>(g.explicit);
+    let maxExistingSeq = 0;
+    for (const r of existing) {
+      if (typeof r.route_sequence !== 'number') continue;
+      taken.add(r.route_sequence);
+      if (r.route_sequence > maxExistingSeq) maxExistingSeq = r.route_sequence;
+    }
+    const firstId = g.ids[0];
+    const hubZone = zoneFor(firstId ? orderById.get(firstId)?.address_snapshot : null);
+    const stops = g.ids.map((id) => ({ id, ...snapshotCoords(orderById.get(id)?.address_snapshot) }));
+    const ordered = computeNearestNeighborRoute({ lat: hubZone.hub_lat, lng: hubZone.hub_lng }, stops)
+      .sort((x, y) => x.route_sequence - y.route_sequence)
+      .map((s) => s.id);
+    let next = maxExistingSeq + 1;
+    for (const id of ordered) {
+      while (taken.has(next)) next += 1;
+      computed.set(id, next);
+      taken.add(next);
+      next += 1;
+    }
   }
   return assignments.map((a) =>
     a.route_sequence !== undefined || !computed.has(a.order_id)
@@ -296,7 +343,7 @@ export async function assignOrdersToPartner(
   input: BulkAssignOrdersInput,
   ipAddress?: string | null,
 ) {
-  const assignments = await resolveRouteSequences(input.assignments);
+  const assignments = await resolveRouteSequences(input.partner_id, input.assignments);
   const res = await getAdminClient().rpc('rpc_assign_or_reassign_orders', {
     p_actor_user_id: actorId,
     p_partner_id: input.partner_id,
