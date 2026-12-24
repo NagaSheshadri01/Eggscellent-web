@@ -32,7 +32,7 @@
   - Create `src/app/(storefront)/checkout/page.tsx` and `src/components/storefront/CheckoutClient.tsx`: saved address picker, IST date picker (`today..today+7`), One-Time slot picker (Standard + Express), handover mode, live `/api/cart/quote` breakdown, payment mode (`WALLET`/`COD`/`ONLINE_PG`), upfront Doorstep Rejection Disclosure banner from `cms_banners`, first-time DPDP unbundled consent gate if `terms_accepted_at IS NULL`, and idempotent checkout submission.
   - Add unit tests for cart persistence and checkout disclosure/quote rendering.
 
-- [ ] **M3.5 — Closed-Loop Wallet API (`/api/wallet`, `/api/wallet/topup`) & Wallet Dashboard UI (`/wallet`)**
+- [x] **M3.5 — Closed-Loop Wallet API (`/api/wallet`, `/api/wallet/topup`) & Wallet Dashboard UI (`/wallet`)**
   - Create `GET /api/wallet` (CUSTOMER, `available_balance_paise` + `locked_balance_paise`, paginated `wallet_transactions` default 25 / max 100, `Cache-Control: private, no-store`) and `POST /api/wallet/topup` (CUSTOMER, CSRF, checks deletion freeze and `global_max_wallet_balance` including pending top-ups -> `422 CAP_EXCEEDED`, inserts `PENDING` `wallet_topups`, invokes `StubPaymentGateway` and settles via `rpc_confirm_pg_order` in dev/staging stub mode).
   - Create `src/app/(storefront)/wallet/page.tsx` and `src/components/storefront/WalletClient.tsx` displaying spendable vs. locked escrow balances, top-up flow, non-withdrawable notice, and IST double-entry ledger.
   - Add unit tests for pagination bounds, `422 CAP_EXCEEDED`, deletion freeze, and stub top-up confirmation.
