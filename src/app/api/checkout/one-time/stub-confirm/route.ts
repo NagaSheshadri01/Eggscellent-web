@@ -3,13 +3,14 @@ import { requireApiRole } from '@/server/auth/guards';
 import { confirmStubOrderPayment } from '@/server/domain/checkout.service';
 import { HttpError, errorToResponse, jsonError, jsonOk } from '@/server/http/errors';
 import { logError } from '@/server/http/redact';
+import { isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 import { assertCsrfOrigin, readBoundedJson } from '@/server/http/request';
 import { uuidSchema } from '@/shared/schemas/commerce';
 
 const stubConfirmSchema = z.strictObject({ order_id: uuidSchema });
 
 export async function POST(request: Request): Promise<Response> {
-  if (process.env.APP_ENV === 'production') return jsonError(404, 'NOT_FOUND', 'Not found.');
+  if (!isStubPaymentAllowed()) return jsonError(404, 'NOT_FOUND', 'Not found.');
   try {
     assertCsrfOrigin(request);
     const session = await requireApiRole(request, ['CUSTOMER']);

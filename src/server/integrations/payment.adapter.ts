@@ -1,4 +1,5 @@
 import 'server-only';
+import { HttpError } from '@/server/http/errors';
 import { logInfo } from '@/server/http/redact';
 
 export interface PaymentMetadata {
@@ -111,7 +112,17 @@ export class StubPaymentGateway implements IPaymentGateway {
 
 let gateway: IPaymentGateway | undefined;
 
+const STUB_ALLOWED_ENVS = new Set(['development', 'staging', 'test']);
+
+export function isStubPaymentAllowed(env?: string | undefined): boolean {
+  const value = env ?? process.env.APP_ENV;
+  return value !== undefined && STUB_ALLOWED_ENVS.has(value);
+}
+
 export function getPaymentGateway(): IPaymentGateway {
+  if (!isStubPaymentAllowed()) {
+    throw new HttpError(503, 'PAYMENT_GATEWAY_UNAVAILABLE', 'Online payment gateway is not configured for this environment.');
+  }
   gateway ??= new StubPaymentGateway();
   return gateway;
 }

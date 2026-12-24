@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { CheckoutClient, DEFAULT_DOORSTEP_NOTICE } from '@/components/storefront/CheckoutClient';
 import { getCurrentSession } from '@/server/auth/guards';
+import { isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 import { getCmsBanners, getPolicyDocumentBySlug } from '@/server/domain/storefront.service';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,7 @@ export default async function CheckoutPage() {
   const doorstepNotice =
     banners.find((b) => b.key === 'doorstep_rejection_notice')?.text.trim() || DEFAULT_DOORSTEP_NOTICE;
   const termsPolicyVersion = terms ? `v${terms.updatedAt.slice(0, 10)}` : 'v1';
-  const isStubPaymentEnabled = process.env.APP_ENV !== 'production';
+  const isStubPaymentEnabled = isStubPaymentAllowed();
 
   return (
     <section className="storefront-section flex flex-col gap-4">

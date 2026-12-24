@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   accountDeletionRequestSchema,
   cartItemsSchema,
@@ -23,7 +23,7 @@ import {
   type ServiceZone,
 } from "@/server/domain/geo.service";
 import { HttpError } from "@/server/http/errors";
-import { StubPaymentGateway, getPaymentGateway } from "@/server/integrations/payment.adapter";
+import { StubPaymentGateway, getPaymentGateway, isStubPaymentAllowed } from "@/server/integrations/payment.adapter";
 
 const U1 = "11111111-1111-4111-8111-111111111111";
 const U2 = "22222222-2222-4222-8222-222222222222";
@@ -299,8 +299,44 @@ describe("payment.adapter", () => {
     expect(await gw.verifyWebhookSignature(body, null)).toBe(false);
     expect(await new StubPaymentGateway().verifyWebhookSignature(body, sig)).toBe(false);
   });
-  it("factory returns stub singleton", () => {
-    expect(getPaymentGateway()).toBeInstanceOf(StubPaymentGateway);
-    expect(getPaymentGateway()).toBe(getPaymentGateway());
+  describe("stub payment fail-closed guards", () => {
+    const prevEnv = process.env.APP_ENV;
+    afterEach(() => {
+      if (prevEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevEnv;
+    });
+
+    it.each(["development", "staging", "test"])("isStubPaymentAllowed(%s) is true", (env) => {
+      expect(isStubPaymentAllowed(env)).toBe(true);
+    });
+    it.each([undefined, "", "prod", "production", "Development"])("isStubPaymentAllowed(%s) is false", (env) => {
+      delete process.env.APP_ENV;
+      expect(isStubPaymentAllowed(env)).toBe(false);
+    });
+    it("isStubPaymentAllowed() reads process.env.APP_ENV when no argument is given", () => {
+      process.env.APP_ENV = "staging";
+      expect(isStubPaymentAllowed()).toBe(true);
+      process.env.APP_ENV = "production";
+      expect(isStubPaymentAllowed()).toBe(false);
+      delete process.env.APP_ENV;
+      expect(isStubPaymentAllowed()).toBe(false);
+    });
+    it("factory returns stub singleton in an allowed env", () => {
+      process.env.APP_ENV = "test";
+      expect(getPaymentGateway()).toBeInstanceOf(StubPaymentGateway);
+      expect(getPaymentGateway()).toBe(getPaymentGateway());
+    });
+    it.each([undefined, "production"])("factory throws 503 PAYMENT_GATEWAY_UNAVAILABLE when APP_ENV=%s", (env) => {
+      if (env === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = env;
+      try {
+        getPaymentGateway();
+        throw new Error("expected getPaymentGateway to throw");
+      } catch (e) {
+        expect(e).toBeInstanceOf(HttpError);
+        expect((e as HttpError).status).toBe(503);
+        expect((e as HttpError).code).toBe("PAYMENT_GATEWAY_UNAVAILABLE");
+      }
+    });
   });
 });

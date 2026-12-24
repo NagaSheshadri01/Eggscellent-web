@@ -1,7 +1,7 @@
 import 'server-only';
 import { HttpError } from '@/server/http/errors';
 import { logError } from '@/server/http/redact';
-import { getPaymentGateway } from '@/server/integrations/payment.adapter';
+import { getPaymentGateway, isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import type { WalletTopupInput } from '@/shared/schemas/commerce';
 import type { Database } from '@/shared/types/database.types';
@@ -297,7 +297,7 @@ export async function initiateWalletTopup(userId: string, input: WalletTopupInpu
     expires_at: topup.expires_at,
   };
 
-  if (process.env.APP_ENV !== 'production' && gateway.providerName === 'stub') {
+  if (isStubPaymentAllowed() && gateway.providerName === 'stub') {
     const { error } = await db.rpc('rpc_confirm_pg_order', {
       p_purpose: 'WALLET_TOPUP',
       p_ref_id: topup.id,

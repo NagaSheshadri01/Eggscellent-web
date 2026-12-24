@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, any>;
 const store: Record<string, Row[]> = {};
@@ -97,10 +97,11 @@ vi.mock('@/server/http/redact', () => ({ logError: (...a: unknown[]) => logError
 
 import { StubPaymentGateway, type IPaymentGateway } from '@/server/integrations/payment.adapter';
 let gateway: IPaymentGateway = new StubPaymentGateway();
-vi.mock('@/server/integrations/payment.adapter', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/server/integrations/payment.adapter')>()),
-  getPaymentGateway: () => gateway,
-}));
+let useRealGatewayFactory = false;
+vi.mock('@/server/integrations/payment.adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/server/integrations/payment.adapter')>();
+  return { ...actual, getPaymentGateway: () => (useRealGatewayFactory ? actual.getPaymentGateway() : gateway) };
+});
 
 import { GET as walletGET } from '@/app/api/wallet/route';
 import { POST as topupPOST } from '@/app/api/wallet/topup/route';
@@ -131,10 +132,18 @@ const topupReq = (body: unknown, headers: Record<string, string> = { origin: ORI
   });
 const body = (over: Row = {}) => ({ amount_paise: 50000, idempotency_key: 'topup-key-0001', ...over });
 
+const prevAppEnv = process.env.APP_ENV;
+afterEach(() => {
+  if (prevAppEnv === undefined) delete process.env.APP_ENV;
+  else process.env.APP_ENV = prevAppEnv;
+  useRealGatewayFactory = false;
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   rpcCalls.length = 0;
   uuidCounter = 0;
+  useRealGatewayFactory = false;
   process.env.APP_ORIGIN = ORIGIN;
   process.env.APP_ENV = 'development';
   gateway = new StubPaymentGateway();
@@ -243,8 +252,18 @@ describe('POST /api/wallet/topup', () => {
     expect(store.wallet_topups![0]?.pg_order_id).toMatch(/^stub_order_/);
   });
 
-  it('production leaves the top-up PENDING and never confirms', async () => {
-    process.env.APP_ENV = 'production';
+  it.each([undefined, 'production'])('fails closed 503 PAYMENT_GATEWAY_UNAVAILABLE when APP_ENV=%s', async (env) => {
+    if (env === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = env;
+    useRealGatewayFactory = true;
+    const res = await topupPOST(topupReq(body()));
+    expect(res.status).toBe(503);
+    expect((await json(res)).error.code).toBe('PAYMENT_GATEWAY_UNAVAILABLE');
+    expect(rpcCalls.some((c) => c.name === 'rpc_confirm_pg_order')).toBe(false);
+  });
+
+  it('non-stub gateway leaves the top-up PENDING and never confirms', async () => {
+    gateway = { ...new StubPaymentGateway(), providerName: 'razorpay', createOrder: async () => ({ providerOrderId: 'rzp_order_1', amountPaise: 50000, currency: 'INR' as const }) } as unknown as IPaymentGateway;
     const res = await topupPOST(topupReq(body()));
     expect(res.status).toBe(201);
     const b = await json(res);

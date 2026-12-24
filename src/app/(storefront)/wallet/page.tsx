@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { WalletClient } from '@/components/storefront/WalletClient';
 import { getCurrentSession } from '@/server/auth/guards';
+import { isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +22,7 @@ export default async function WalletPage() {
   }
   return (
     <section className="storefront-section flex flex-col gap-4">
-      <WalletClient isStubPaymentEnabled={process.env.APP_ENV !== 'production'} />
+      <WalletClient isStubPaymentEnabled={isStubPaymentAllowed()} />
     </section>
   );
 }

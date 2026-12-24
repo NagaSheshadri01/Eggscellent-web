@@ -1,7 +1,7 @@
 import 'server-only';
 import { HttpError } from '@/server/http/errors';
 import { logError } from '@/server/http/redact';
-import { getPaymentGateway } from '@/server/integrations/payment.adapter';
+import { getPaymentGateway, isStubPaymentAllowed } from '@/server/integrations/payment.adapter';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import type { CartQuoteInput, OneTimeCheckoutInput } from '@/shared/schemas/commerce';
 import type { Database, Json } from '@/shared/types/database.types';
@@ -225,7 +225,7 @@ export async function executeOneTimeCheckout(
 }
 
 export async function confirmStubOrderPayment(userId: string, orderId: string): Promise<{ order: OrderRow }> {
-  if (process.env.APP_ENV === 'production' || getPaymentGateway().providerName !== 'stub') throw notFound();
+  if (!isStubPaymentAllowed() || getPaymentGateway().providerName !== 'stub') throw notFound();
 
   const db = getAdminClient();
   const found = await db
@@ -238,6 +238,9 @@ export async function confirmStubOrderPayment(userId: string, orderId: string): 
   if (found.error) throw new Error(`Order lookup failed: ${found.error.message}`);
   if (!found.data) throw notFound();
   const order = found.data;
+  if (order.status !== 'PENDING_PAYMENT') {
+    throw new HttpError(409, 'ORDER_NOT_PAYABLE', 'This order is no longer awaiting online payment.');
+  }
 
   const { error } = await db.rpc('rpc_confirm_pg_order', {
     p_purpose: 'ORDER',

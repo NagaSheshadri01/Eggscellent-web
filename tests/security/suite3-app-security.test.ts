@@ -957,8 +957,9 @@ describe('Phase 3 RBAC, mass assignment and production stub kill-switch (PRD-008
     expect(await errorCodeOf(res)).toBe('FORBIDDEN');
   });
 
-  it('stub-confirm returns 404 in production even without session or Origin', async () => {
-    process.env.APP_ENV = 'production';
+  it.each(['production', undefined, 'prod'])('stub-confirm returns 404 when APP_ENV=%s even without session or Origin', async (env) => {
+    if (env === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = env;
     const bare = new Request(`${ORIGIN}/api/checkout/one-time/stub-confirm`, { method: 'POST' });
     const res = await stubConfirmPOST(bare);
     expect(res.status).toBe(404);

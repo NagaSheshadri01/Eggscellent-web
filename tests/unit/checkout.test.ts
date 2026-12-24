@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
 const store: Record<string, Row[]> = {};
@@ -113,6 +113,12 @@ function orderRow(over: Row = {}): Row {
 const okRpc = (over: Row = {}) => ({
   data: { ok: true, idempotent_replay: false, order_id: ORDER_ID, ...over },
   error: null,
+});
+
+const prevAppEnv = process.env.APP_ENV;
+afterEach(() => {
+  if (prevAppEnv === undefined) delete process.env.APP_ENV;
+  else process.env.APP_ENV = prevAppEnv;
 });
 
 beforeEach(() => {
@@ -384,6 +390,27 @@ describe('POST /api/checkout/one-time/stub-confirm', () => {
     expect(requireApiRole).not.toHaveBeenCalled();
     expect(rpcCalls).toHaveLength(0);
   });
+
+  it.each([undefined, 'prod'])('fail-closed 404 when APP_ENV=%s, before auth and RPC', async (env) => {
+    if (env === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = env;
+    store.orders = [stubOrder()];
+    const res = await stubPOST(req('/api/checkout/one-time/stub-confirm', { order_id: ORDER_ID }));
+    expect(res.status).toBe(404);
+    expect(requireApiRole).not.toHaveBeenCalled();
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it.each(['EXPIRED', 'CANCELLED', 'CONFIRMED', 'DELIVERED', 'FAILED_UNDELIVERED'])(
+    '409 ORDER_NOT_PAYABLE for %s orders without calling rpc_confirm_pg_order',
+    async (status) => {
+      store.orders = [{ ...stubOrder(), status }];
+      const res = await stubPOST(req('/api/checkout/one-time/stub-confirm', { order_id: ORDER_ID }));
+      expect(res.status).toBe(409);
+      expect((await json(res)).error.code).toBe('ORDER_NOT_PAYABLE');
+      expect(rpcCalls.some((c) => c.name === 'rpc_confirm_pg_order')).toBe(false);
+    },
+  );
 
   it('404s when the gateway is not the stub provider', async () => {
     store.orders = [stubOrder()];
