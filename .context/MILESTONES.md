@@ -43,7 +43,7 @@
   - Create `GET/POST /api/admin/cod-shifts` (`OPERATIONS_STAFF`/`SUPER_ADMIN`, invoking `rpc_settle_shift_cod` blocking `409 OPEN_SHIFT_ORDERS`, `RECONCILED` / `SHORTFALL` multi-wave), `GET /api/admin/orders/filing-summary` (`SUPER_ADMIN` only, 4-line SQL summary: GSTR-1 Table 8 / 3B 3.1(c), Table 12 HSN 0407, Table 13 Documents Issued, ITR-4 Digital vs. Cash split up to 92d GST / full FY), `GET /api/admin/orders/gstr1-export` (`SUPER_ADMIN` only, exact 14 columns PRD-104, max 92d, audited), and `GET /api/admin/orders/shift-sheet` (`OPERATIONS_STAFF`/`SUPER_ADMIN`, Phase 1–4 on-demand SQL CSV).
   - Add unit tests in `tests/unit/admin-cod-and-exports-api.test.ts` verifying exact 14 CSV headers, formula escaping, `<= 500` keyset pagination, `409 OPEN_SHIFT_ORDERS`, and RBAC.
 
-- [ ] **M4.7 — Admin Control Room Shell & `/admin/orders` 7-Tab Pipeline, Packing Summary & Force Reassign UI**
+- [x] **M4.7 — Admin Control Room Shell & `/admin/orders` 7-Tab Pipeline, Packing Summary & Force Reassign UI**
   - Update `src/app/admin/layout.tsx` (preserving `requireRole(['OPERATIONS_STAFF', 'SUPER_ADMIN'])`) with responsive Control Room navigation (`/admin/orders`, `/admin/disputes` for `SUPER_ADMIN`, `/admin/cod-shifts`).
   - Create `src/app/admin/orders/page.tsx`, `src/components/admin/AdminOrdersClient.tsx` (7 Operational Tabs + All Orders Search + multi-filters + pagination 25/100 + Bill of Supply link), `src/components/admin/PackingSummaryPanel.tsx`, and `src/components/admin/ForceReassignModal.tsx` (explicit confirmation passing `force_reassign: true` + `expected_version`).
   - Add component unit tests in `tests/unit/admin-orders-ui.test.tsx`.
