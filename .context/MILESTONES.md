@@ -47,7 +47,7 @@
   - Create `src/app/(storefront)/subscriptions/calendar/page.tsx` and `src/components/storefront/CalendarLedgerClient.tsx` (scrolling D+1+ calendar, live IST cutoff countdown from `run_time_ist`, SKIP / QTY_CHANGE / ONE_TIME_ADDON picker hiding already-scheduled variants on that date).
   - Add component unit tests for Orphaned Add-On modal, Type 1 low-balance banner, and Add-On picker duplicate-variant filtering.
 
-- [ ] **M3.8 — Customer Order History, 5-Min Signed POD URL & `@media print` HTML Bill of Supply (`/api/orders/*`, `/orders`, `/orders/[id]/bill`)**
+- [x] **M3.8 — Customer Order History, 5-Min Signed POD URL & `@media print` HTML Bill of Supply (`/api/orders/*`, `/orders`, `/orders/[id]/bill`)**
   - Create `GET /api/orders` (CUSTOMER, paginated 25/100, strict `user_id` scoping), `GET /api/orders/[id]/bill` (strict ownership 404, `409 BILL_NOT_AVAILABLE` pre-DELIVERED or null `invoice_number`, joins frozen `store_legal_profile_id` + `order_items` omitting 0-net-qty lines), and `GET /api/orders/[id]/pod` (strict ownership 404, 5-min signed URL from Supabase Storage when `pod_storage_path` is present and not purged).
   - Create `src/app/(storefront)/orders/page.tsx`, `src/components/storefront/OrdersClient.tsx`, and `src/app/(storefront)/orders/[id]/bill/page.tsx` (A4/thermal `@media print` HTML Bill of Supply with 0 server PDF bytes, frozen legal header, GSTIN, 14-digit FSSAI, Place of Supply `36-Telangana`, HSN `0407`, net delivered quantities, and Print/Save button).
   - Add unit tests for IDOR 404, `409 BILL_NOT_AVAILABLE`, post-OOS net-qty filtering, and Bill of Supply markup.

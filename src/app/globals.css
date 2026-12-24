@@ -130,3 +130,87 @@ body {
     font-size: 9px;
   }
 }
+
+@page {
+  margin: 10mm;
+}
+
+@media print {
+  header,
+  footer,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+
+  html,
+  body,
+  .storefront-outer,
+  .storefront-frame {
+    background: #fff !important;
+    color: #000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: 0 !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .storefront-section {
+    padding: 0 !important;
+  }
+
+  .bill-of-supply-sheet {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: #fff;
+    color: #000;
+    font-size: 12px;
+  }
+
+  .bill-of-supply-sheet * {
+    color: #000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .bill-of-supply-sheet tr,
+  .bill-of-supply-sheet .bill-block,
+  .bill-of-supply-sheet section {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bill-of-supply-sheet table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .bill-of-supply-sheet th,
+  .bill-of-supply-sheet td {
+    border-bottom: 1px solid #000;
+    padding: 2px 3px;
+  }
+}
+
+@media print and (max-width: 90mm) {
+  .bill-of-supply-sheet {
+    font-size: 10px;
+  }
+  .bill-of-supply-sheet .bill-meta-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .bill-of-supply-sheet th,
+  .bill-of-supply-sheet td {
+    padding: 1px 2px;
+  }
+}
