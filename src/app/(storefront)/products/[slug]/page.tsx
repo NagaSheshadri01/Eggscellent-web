@@ -2,9 +2,15 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { FoodTypeMark } from '@/components/storefront/LegalMetrologyAccordion';
+import { DEFAULT_DOORSTEP_NOTICE } from '@/components/storefront/CheckoutClient';
 import { VariantSelector } from '@/components/storefront/VariantSelector';
 import { getPublicProductBySlug } from '@/server/domain/catalog.service';
-import { getActiveStoreLegalProfile, getConsumerCareProfile } from '@/server/domain/storefront.service';
+import {
+  getActiveStoreLegalProfile,
+  getCmsBanners,
+  getConsumerCareProfile,
+  getPolicyDocumentBySlug,
+} from '@/server/domain/storefront.service';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,12 +23,17 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 
 export default async function ProductPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const [product, legalProfile, consumerCare] = await Promise.all([
+  const [product, legalProfile, consumerCare, banners, terms] = await Promise.all([
     getPublicProductBySlug(slug),
     getActiveStoreLegalProfile(),
     getConsumerCareProfile(),
+    getCmsBanners(),
+    getPolicyDocumentBySlug('terms'),
   ]);
   if (!product || product.variants.length === 0) notFound();
+  const doorstepNotice =
+    banners.find((b) => b.key === 'doorstep_rejection_notice')?.text.trim() || DEFAULT_DOORSTEP_NOTICE;
+  const termsPolicyVersion = terms ? `v${terms.updatedAt.slice(0, 10)}` : 'v1';
 
   return (
     <section className="storefront-section flex flex-col gap-4">
@@ -39,7 +50,13 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
         <p className="text-xs font-semibold uppercase tracking-wide text-muted">{product.category}</p>
         <p className="text-sm text-muted">{product.description}</p>
       </div>
-      <VariantSelector product={product} legalProfile={legalProfile} consumerCare={consumerCare} />
+      <VariantSelector
+        product={product}
+        legalProfile={legalProfile}
+        consumerCare={consumerCare}
+        doorstepNotice={doorstepNotice}
+        termsPolicyVersion={termsPolicyVersion}
+      />
     </section>
   );
 }

@@ -7,6 +7,7 @@ import type { CartError } from './CartProvider';
 import type { PublicCatalogProduct, PublicProductVariant } from '@/server/domain/catalog.service';
 import type { ConsumerCareProfile, StoreLegalProfile } from '@/server/domain/storefront.service';
 import { formatInr } from '@/shared/utils/money';
+import { DirectSubscribeDrawer } from './DirectSubscribeDrawer';
 import { LegalMetrologyAccordion } from './LegalMetrologyAccordion';
 
 function oneTimeAvailable(v: PublicProductVariant): boolean {
@@ -18,14 +19,19 @@ export function VariantSelector({
   legalProfile,
   consumerCare,
   onSubscribeClick,
+  doorstepNotice,
+  termsPolicyVersion,
 }: {
   product: PublicCatalogProduct;
   legalProfile: StoreLegalProfile | null;
   consumerCare: ConsumerCareProfile | null;
   onSubscribeClick?: (variantId: string) => void;
+  doorstepNotice?: string;
+  termsPolicyVersion?: string;
 }) {
   const first = product.variants.find(oneTimeAvailable) ?? product.variants[0];
   const [selectedVariantId, setSelectedVariantId] = useState<string | undefined>(first?.id);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [cartError, setCartError] = useState<CartError | undefined>(undefined);
   const { addItem, setQuantity, getItemQuantity } = useCart();
   const selectedVariant = product.variants.find((v) => v.id === selectedVariantId) ?? first;
@@ -158,6 +164,10 @@ export function VariantSelector({
               ) : (
                 <Link
                   href={`/subscriptions?subscribe=${selectedVariant.id}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setDrawerOpen(true);
+                  }}
                   className={`${cta} bg-gold text-forest`}
                 >
                   Subscribe (Morning)
@@ -174,6 +184,22 @@ export function VariantSelector({
             ))}
         </div>
       </section>
+
+      {!onSubscribeClick && selectedVariant.allow_subscription ? (
+        <DirectSubscribeDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          productName={product.name}
+          variant={{
+            id: selectedVariant.id,
+            label: selectedVariant.label,
+            mrp_paise: selectedVariant.mrp_paise,
+            subscription_price_paise: selectedVariant.subscription_price_paise,
+          }}
+          {...(doorstepNotice ? { doorstepNotice } : {})}
+          {...(termsPolicyVersion ? { termsPolicyVersion } : {})}
+        />
+      ) : null}
 
       <LegalMetrologyAccordion
         product={product}
