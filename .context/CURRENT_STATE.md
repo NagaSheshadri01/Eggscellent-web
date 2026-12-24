@@ -1,5 +1,5 @@
-Last Completed: M3.11 / M3.11c (verified, pending commit; audit/typecheck/lint/build green, test:security 196/196, full suite 708/708)
-Active Files: supabase/migrations/0006_rpc_atomic_wallet_topup_and_sub_create.sql (applied), src/shared/types/database.types.ts, src/server/domain/wallet.service.ts, src/server/domain/subscription.service.ts, tests/db/suite1-lockdown.test.ts, tests/db/suite2-concurrency.test.ts, tests/unit/wallet.test.tsx, tests/unit/subscriptions.test.ts, tests/security/suite3-app-security.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: Playbook G Phase 3 Archival & Phase 4 Expansion (Gemini-owned)
-Rejected Approaches: None
+Last Completed: Phase 3 Archived (M3.1–M3.11 verified, 27 RPCs, 708/708 tests passing)
+Active Files: .context/ARCHIVE.md, .context/MILESTONES.md, .context/CONVENTIONS.md, .context/CURRENT_STATE.md
+Next Step: Execute M4.1 (Phase 4 Ops/Delivery Zod Schemas, Magic-Byte Media Guard, CSV Escaper & Nearest-Neighbor Route Helper) in fresh Phase 4 chat
+Rejected Approaches: TypeScript 6.0.3 (TS2882 on CSS imports, pinned ^5.8.3); esbuild JSX in Vitest 5 (use oxc.jsx in .mts); [inbucket] in supabase/config.toml (removed for CLI v3); hardcoded APP_ENV/MAINTENANCE_MODE in wrangler.jsonc vars; literal overrides.postcss range (use "$postcss"); APP_ENV !== 'production' fail-open stub guards (use explicit allowlist); bare header/footer @media print hide rules (scope :not(.bill-of-supply-sheet *)); premature CSP enforcement before Phase 6 (keep Report-Only until Staging verification)
 Blockers: None
