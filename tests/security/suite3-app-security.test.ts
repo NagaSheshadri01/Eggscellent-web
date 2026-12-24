@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   /** Phase 3: seeded in-memory tables. Unseeded tables keep the legacy "empty result" behaviour. */
   tables: {} as Record<string, Record<string, unknown>[]>,
   rpcCalls: [] as string[],
+  rpcError: null as string | null,
   cf: { mode: 'ctx' as 'ctx' | 'throw', env: {} as Record<string, string | undefined> },
   notFoundSentinel: new Error('NEXT_NOT_FOUND_SENTINEL'),
 }));
@@ -150,7 +151,7 @@ vi.mock('@/server/supabase/adminClient', () => {
       from: (table: string) => new FakeQuery(table),
       rpc: (name: string) => {
         h.rpcCalls.push(name);
-        return Promise.resolve({ data: null, error: null });
+        return Promise.resolve({ data: null, error: h.rpcError ? { message: h.rpcError } : null });
       },
       storage: {
         from: () => ({
@@ -809,6 +810,84 @@ describe('Phase 3 pending-deletion account freeze (PRD-036, PRD-110)', () => {
     expect(await errorCodeOf(res)).toBe('ACCOUNT_DELETION_PENDING');
     expect(h.writes).toHaveLength(0);
     expect(h.rpcCalls).toHaveLength(0);
+  });
+});
+
+describe('Phase 3 pending-deletion RPC error contract (PRD-036, PRD-110)', () => {
+  beforeEach(() => {
+    seedTwoCustomers();
+    h.rpcError = null;
+  });
+  afterEach(() => {
+    h.rpcError = null;
+  });
+
+  it('PATCH /api/subscriptions/[id] RESUME maps RPC ACCOUNT_DELETION_PENDING to 409', async () => {
+    h.rpcError = 'ACCOUNT_DELETION_PENDING: Cancel account deletion request before resuming';
+    const res = await subPATCH(jreq('PATCH', `/api/subscriptions/${ID.subA}`, { action: 'RESUME' }), ctxFor(ID.subA));
+    expect(res.status).toBe(409);
+    expect(await errorCodeOf(res)).toBe('ACCOUNT_DELETION_PENDING');
+    expect(h.rpcCalls).toContain('rpc_pause_or_cancel_subscription');
+  });
+
+  it('PUT /api/subscriptions/address maps RPC ACCOUNT_DELETION_PENDING to 409', async () => {
+    h.rpcError = 'ACCOUNT_DELETION_PENDING: Cancel account deletion request before updating address';
+    const res = await subAddressPUT(jreq('PUT', '/api/subscriptions/address', { address_id: ID.addrA }));
+    expect(res.status).toBe(409);
+    expect(await errorCodeOf(res)).toBe('ACCOUNT_DELETION_PENDING');
+    expect(h.rpcCalls).toContain('rpc_update_subscription_address');
+  });
+});
+
+describe('Phase 3 cross-customer list isolation (PRD-160, PRD-182)', () => {
+  beforeEach(() => {
+    seedTwoCustomers();
+    const txn = (id: string, userId: string, amount: number): Row => ({
+      id,
+      user_id: userId,
+      txn_type: 'TOPUP',
+      amount_paise: amount,
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+    h.tables.wallet_transactions = [
+      txn('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5', 'u1', 111100),
+      txn('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5', 'u2', 222200),
+    ];
+    h.tables.wallets = [
+      { user_id: 'u1', available_balance_paise: 111100, locked_balance_paise: 0 },
+      { user_id: 'u2', available_balance_paise: 222200, locked_balance_paise: 0 },
+    ];
+    h.tables.user_notifications = [
+      { id: ID.notifA, user_id: 'u1', is_read: false, title: 'Title-A', body: 'A', link_url: null, created_at: '2026-12-01T00:00:00Z' },
+      { id: ID.notifB, user_id: 'u2', is_read: false, title: 'Title-B-secret', body: 'B', link_url: null, created_at: '2026-12-01T00:00:00Z' },
+    ];
+  });
+
+  it('GET /api/orders returns only Customer A rows', async () => {
+    const res = await ordersGET(jreq('GET', '/api/orders'));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain(ID.orderA);
+    for (const secret of [ID.orderB, INVOICE_B, POD_B, 'order-b-secret']) expect(text).not.toContain(secret);
+    const orderBNumber = rowsOf('orders').find((r) => r.id === ID.orderB)?.order_number;
+    if (typeof orderBNumber === 'string') expect(text).not.toContain(orderBNumber);
+  });
+
+  it('GET /api/wallet returns only Customer A ledger rows and amounts', async () => {
+    const res = await walletGET(jreq('GET', '/api/wallet'));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5');
+    expect(text).not.toContain('222200');
+  });
+
+  it('GET /api/notifications returns only Customer A notifications', async () => {
+    const res = await notificationsGET(jreq('GET', '/api/notifications'));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Title-A');
+    expect(text).not.toContain('Title-B-secret');
+    expect(text).not.toContain(ID.notifB);
   });
 });
 

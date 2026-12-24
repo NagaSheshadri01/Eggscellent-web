@@ -136,9 +136,9 @@ body {
 }
 
 @media print {
-  header,
-  footer,
-  nav,
+  header:not(.bill-of-supply-sheet *),
+  footer:not(.bill-of-supply-sheet *),
+  nav:not(.bill-of-supply-sheet *),
   .no-print {
     display: none !important;
   }

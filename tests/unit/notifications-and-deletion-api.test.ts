@@ -136,6 +136,19 @@ describe('GET /api/notifications', () => {
     expect(body.next_cursor).toBeNull();
   });
 
+  it('strips unsafe link_url values to null server-side', async () => {
+    const bad = ['/\t/evil.com', '/admin', '/delivery/shifts', '//evil.com'];
+    bad.forEach((link_url, i) => {
+      store.user_notifications!.push({ id: nid(20 + i), user_id: ME, title: `bad${i}`, body: 'b', link_url, is_read: true, created_at: `2026-12-24T00:00:0${i}.000Z` });
+    });
+    store.user_notifications!.push({ id: nid(30), user_id: ME, title: 'good', body: 'b', link_url: '/orders', is_read: true, created_at: '2026-12-24T01:00:00.000Z' });
+    const body = await json(await get());
+    for (const n of body.notifications as Row[]) {
+      if (n.title === 'good') expect(n.link_url).toBe('/orders');
+      else expect(n.link_url).toBeNull();
+    }
+  });
+
   it('paginates with next_cursor', async () => {
     const first = await json(await get('?limit=2'));
     expect(first.notifications).toHaveLength(2);

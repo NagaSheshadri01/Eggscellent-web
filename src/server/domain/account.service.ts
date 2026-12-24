@@ -2,7 +2,7 @@ import 'server-only';
 import { decodeWalletCursor, encodeWalletCursor } from '@/server/domain/wallet.service';
 import { HttpError } from '@/server/http/errors';
 import { getAdminClient } from '@/server/supabase/adminClient';
-import type { MarkNotificationsReadInput } from '@/shared/schemas/commerce';
+import { sanitizeNotificationLink, type MarkNotificationsReadInput } from '@/shared/schemas/commerce';
 
 export const OPEN_DELETION_BLOCKING_ORDER_STATUSES = [
   'PENDING_PAYMENT',
@@ -59,7 +59,7 @@ export async function listCustomerNotifications(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    notifications: page,
+    notifications: page.map((n) => ({ ...n, link_url: sanitizeNotificationLink(n.link_url) })),
     unread_count: unreadCount,
     next_cursor: rows.length > limit && last ? encodeWalletCursor(last.created_at, last.id) : null,
   };

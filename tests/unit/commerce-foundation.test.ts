@@ -13,6 +13,7 @@ import {
   updateAddressSchema,
   updateSubscriptionAddressSchema,
   updateSubscriptionSchema,
+  sanitizeNotificationLink,
   upsertLedgerOverrideSchema,
   walletTopupSchema,
 } from "@/shared/schemas/commerce";
@@ -150,6 +151,15 @@ describe("subscriptions", () => {
     expect(ok({ override_type: "ONE_TIME_ADDON", variant_id: U2, quantity: 1, subscription_id: U1 })).toBe(false);
     expect(ok({ override_type: "ONE_TIME_ADDON", quantity: 1 })).toBe(false);
     expect(ok({ override_type: "ONE_TIME_ADDON", variant_id: U2, quantity: 51 })).toBe(false);
+    expect(ok({ override_type: "ONE_TIME_ADDON", variant_id: U2, quantity: 0 })).toBe(true);
+    expect(ok({ override_type: "ONE_TIME_ADDON", variant_id: U2, quantity: -1 })).toBe(false);
+    expect(ok({ override_type: "ONE_TIME_ADDON", variant_id: U2 })).toBe(false);
+  });
+  it("sanitizeNotificationLink rejects control chars, backslashes and staff portals", () => {
+    for (const bad of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\x00/orders", "/\\evil.com", "/admin", "/admin/orders", "/delivery", "/delivery/shifts", "//evil.com", "https://evil.com", "", null, undefined]) {
+      expect(sanitizeNotificationLink(bad as string | null | undefined)).toBeNull();
+    }
+    for (const good of ["/orders", "/wallet", "/subscriptions/calendar"]) expect(sanitizeNotificationLink(good)).toBe(good);
   });
 });
 

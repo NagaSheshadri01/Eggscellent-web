@@ -159,6 +159,15 @@ export const updateSubscriptionSchema = z
 
 export const updateSubscriptionAddressSchema = z.strictObject({ address_id: uuidSchema });
 
+/** Only same-origin absolute paths; blocks //host, backslashes, control chars, and staff portals. */
+export function sanitizeNotificationLink(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || url.length === 0) return null;
+  if (!url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\")) return null;
+  if (/[\u0000-\u001f\u007f\\]/.test(url)) return null;
+  if (/^\/admin(?:\/|$|\?|#)/i.test(url) || /^\/delivery(?:\/|$|\?|#)/i.test(url)) return null;
+  return url;
+}
+
 export const upsertLedgerOverrideSchema = z
   .strictObject({
     delivery_date: istDateSchema,
@@ -182,7 +191,7 @@ export const upsertLedgerOverrideSchema = z
         break;
       case "ONE_TIME_ADDON":
         if (body.variant_id === undefined) issue("variant_id", "Required for ONE_TIME_ADDON");
-        if (!inRange) issue("quantity", "Must be 1..50 for ONE_TIME_ADDON");
+        if (body.quantity === undefined) issue("quantity", "Must be 0..50 for ONE_TIME_ADDON (0 removes)");
         if (body.subscription_id !== undefined) issue("subscription_id", "Must be omitted for ONE_TIME_ADDON");
         break;
     }

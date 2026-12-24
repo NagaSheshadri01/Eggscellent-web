@@ -368,6 +368,36 @@ export function CalendarDayCard({
                 <span className="self-start rounded-[12px] bg-white px-2 py-0.5 text-xs font-bold text-forest">
                   {item.pricing_tier === 'ONE_TIME' ? 'One-Time Price' : 'Subscription Price'}
                 </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <QtyStepper
+                    value={item.quantity}
+                    disabled={allDisabled}
+                    label={name}
+                    onChange={(n) =>
+                      onMutate({
+                        delivery_date: day.date,
+                        override_type: 'ONE_TIME_ADDON',
+                        variant_id: item.variant_id,
+                        quantity: n,
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className={SECONDARY}
+                    disabled={allDisabled}
+                    onClick={() =>
+                      onMutate({
+                        delivery_date: day.date,
+                        override_type: 'ONE_TIME_ADDON',
+                        variant_id: item.variant_id,
+                        quantity: 0,
+                      })
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
               </li>
             );
           }

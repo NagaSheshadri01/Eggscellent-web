@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { formatIstDateTime } from './WalletClient';
+import { sanitizeNotificationLink } from '@/shared/schemas/commerce';
 
 export interface NotificationView {
   id: string;
@@ -23,12 +24,7 @@ interface MarkReadResponse {
   unread_count?: number;
 }
 
-/** Only same-origin absolute paths are allowed (blocks https:, javascript:, //host). */
-export function sanitizeNotificationLink(url: string | null | undefined): string | null {
-  if (typeof url !== 'string') return null;
-  if (!url.startsWith('/') || url.startsWith('//') || url.startsWith('/\\')) return null;
-  return url;
-}
+export { sanitizeNotificationLink };
 
 export interface NotificationListViewProps {
   notifications: NotificationView[];

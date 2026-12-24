@@ -117,6 +117,18 @@ describe('CalendarDayCard', () => {
     expect(html).not.toContain('Subscription Price');
   });
 
+  it('renders edit stepper and Remove on unlocked add-on rows, disabled when locked', () => {
+    const addon = sub({ kind: 'ONE_TIME_ADDON', subscription_id: null, override_id: 'o1', pricing_tier: 'ONE_TIME' });
+    const open = renderToStaticMarkup(<CalendarDayCard day={day({ items: [addon] })} />);
+    expect(open).toContain('Increase quantity');
+    expect(open).toContain('Decrease quantity');
+    expect(open).not.toMatch(/disabled=""[^>]*>Remove<\/button>/);
+    expect(open).toContain('>Remove</button>');
+    const locked = renderToStaticMarkup(<CalendarDayCard day={day({ items: [addon], is_locked: true })} />);
+    expect(locked).toMatch(/disabled=""[^>]*>Remove<\/button>/);
+    expect(locked).toMatch(/disabled=""[^>]*aria-label="Increase quantity"|aria-label="Increase quantity"[^>]*disabled=""/);
+  });
+
   it('renders locked D+1 day with disabled controls', () => {
     const html = renderToStaticMarkup(<CalendarDayCard day={day({ is_locked: true })} />);
     expect(html).toContain('Locked after cutoff');

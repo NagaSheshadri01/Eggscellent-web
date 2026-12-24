@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { BillOfSupplyView, type OrderBillOfSupply } from '@/components/storefront/BillOfSupplyView';
@@ -147,6 +148,22 @@ describe('BillOfSupplyView', () => {
     const bar = html.slice(html.indexOf('no-print'), html.indexOf('bill-of-supply-sheet'));
     expect(bar).toContain('Print / Save Bill of Supply');
     expect(bar).toContain('Back to Orders');
+  });
+});
+
+describe('print stylesheet', () => {
+  const css = readFileSync('src/app/globals.css', 'utf8');
+  const printStart = css.indexOf('@media print {');
+  const printBlock = css.slice(printStart, css.indexOf('@media print and', printStart));
+  it('does not hide the bill sheet header/footer with bare header/footer rules', () => {
+    expect(printStart).toBeGreaterThan(-1);
+    const selectors = printBlock.slice(printBlock.indexOf('{') + 1, printBlock.indexOf('display: none')).split(',').map((s) => s.replace('{', '').trim());
+    expect(selectors).not.toContain('header');
+    expect(selectors).not.toContain('footer');
+    expect(selectors).not.toContain('nav');
+    expect(selectors).toContain('header:not(.bill-of-supply-sheet *)');
+    expect(selectors).toContain('footer:not(.bill-of-supply-sheet *)');
+    expect(selectors).toContain('.no-print');
   });
 });
 

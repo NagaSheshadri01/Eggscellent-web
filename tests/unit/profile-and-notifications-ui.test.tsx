@@ -71,6 +71,17 @@ describe('NotificationListView', () => {
     expectClean(html);
   });
 
+  it('strips control-char, /admin and /delivery links to no View link', () => {
+    const bad = ['/\t/evil.com', '/admin/orders', '/delivery'].map((link_url, i) => ({
+      id: `bad-${i}`, title: `Bad ${i}`, body: 'b', link_url, is_read: true, created_at: '2026-01-03T00:00:00.000Z',
+    }));
+    const html = renderToStaticMarkup(<NotificationListView notifications={bad} unreadCount={0} nextCursor={null} />);
+    expect(html).not.toContain('>View<');
+    expect(html).not.toContain('evil.com');
+    expect(html).not.toContain('href="/admin');
+    expect(html).not.toContain('href="/delivery');
+  });
+
   it('hides bulk/more controls when nothing applies and shows the empty state', () => {
     const html = renderToStaticMarkup(<NotificationListView notifications={[]} unreadCount={0} nextCursor={null} />);
     expect(html).toContain('No notifications yet.');
