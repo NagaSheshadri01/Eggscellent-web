@@ -57,6 +57,12 @@ export function mapAdminFinancialRpcError(error: { message?: string } | null | u
 const ACTIVE_ORDER_STATUSES = ['PENDING_PAYMENT', 'CONFIRMED', 'ASSIGNED', 'OUT_FOR_DELIVERY'] as const;
 const CUSTOMER_COLUMNS = 'id, full_name, phone, role, is_active, cod_blocked, deletion_requested_at, anonymized_at';
 
+function omitOrderId<T extends { order_id: unknown }>(item: T): Omit<T, 'order_id'> {
+  const { order_id, ...rest } = item;
+  void order_id;
+  return rest;
+}
+
 const invalid = (message: string): HttpError => new HttpError(400, 'VALIDATION_ERROR', message);
 
 function canonicalPhone(raw: string): string {
@@ -410,7 +416,7 @@ export async function listAdminDisputes(query: { limit?: number }) {
         customer: people.get(row.user_id) ?? null,
         partner: row.assigned_partner_id ? (people.get(row.assigned_partner_id) ?? null) : null,
         slot: slots.get(row.slot_id) ?? null,
-        items: filterBillableOrderItems(items.filter((i) => i.order_id === row.id).map(({ order_id: _o, ...rest }) => rest)),
+        items: filterBillableOrderItems(items.filter((i) => i.order_id === row.id).map((i) => omitOrderId(i))),
         has_pod: Boolean(row.pod_storage_path),
         pod_purged: Boolean(row.pod_purged_at),
         pod_signed_url,

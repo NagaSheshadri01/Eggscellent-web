@@ -6,6 +6,8 @@ import type { listAdminOrders } from '@/server/domain/admin-orders.service';
 import { formatInr } from '@/shared/utils/money';
 import { ForceReassignModal } from '@/components/admin/ForceReassignModal';
 import { PackingSummaryPanel } from '@/components/admin/PackingSummaryPanel';
+import { ManualOrderModal } from '@/components/admin/ManualOrderModal';
+import { OrderCancelModal, OrderOosModal } from '@/components/admin/OrderOosCancelModals';
 
 export type AdminOrdersData = Awaited<ReturnType<typeof listAdminOrders>>;
 export type AdminOrderRow = AdminOrdersData['orders'][number];
@@ -59,8 +61,12 @@ const field = 'mt-1 rounded-md border border-line bg-white px-2 py-1 text-sm fon
 function addressParts(snapshot: unknown): { flat: string; pincode: string } {
   const s = (snapshot ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
-  return { flat: str(s.flat_no) || str(s.flat) || str(s.line1), pincode: str(s.pincode) };
+  const structured = [str(s.flat_floor), str(s.building_street)].filter(Boolean).join(', ');
+  return { flat: structured || str(s.flat_no) || str(s.flat) || str(s.line1), pincode: str(s.pincode) };
 }
+
+const OOS_STATUSES: ReadonlySet<string> = new Set(['CONFIRMED', 'ASSIGNED', 'OUT_FOR_DELIVERY', 'DISPUTED_HOLD']);
+const CANCEL_STATUSES: ReadonlySet<string> = new Set(['CONFIRMED', 'ASSIGNED']);
 
 interface ItemView {
   name: string;
@@ -87,7 +93,13 @@ export function AdminOrdersTable({
   selectedIds = [],
   onToggle,
   onForceReassign,
+  actorRole,
+  onOpenOos,
+  onOpenCancel,
 }: {
+  actorRole?: string;
+  onOpenOos?: (order: AdminOrderRow) => void;
+  onOpenCancel?: (order: AdminOrderRow) => void;
   orders: readonly AdminOrderRow[];
   selectedIds?: readonly string[];
   onToggle?: (order: AdminOrderRow) => void;
@@ -187,6 +199,24 @@ export function AdminOrdersTable({
                         Force Reassign
                       </button>
                     ) : null}
+                    {actorRole === 'SUPER_ADMIN' && OOS_STATUSES.has(o.status) ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenOos?.(o)}
+                        className="rounded-md border border-line px-2 py-1 text-xs font-bold"
+                      >
+                        OOS
+                      </button>
+                    ) : null}
+                    {actorRole === 'SUPER_ADMIN' && CANCEL_STATUSES.has(o.status) ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCancel?.(o)}
+                        className="rounded-md border border-cutoff px-2 py-1 text-xs font-bold text-cutoff"
+                      >
+                        Cancel
+                      </button>
+                    ) : null}
                     {o.has_bill ? (
                       <a
                         href={`/orders/${o.id}/bill`}
@@ -241,6 +271,9 @@ export function AdminOrdersClient({
   const [notice, setNotice] = useState<string | null>(null);
   const [reassigning, setReassigning] = useState<AdminOrderRow | null>(null);
   const [packingOpen, setPackingOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [oosOrder, setOosOrder] = useState<AdminOrderRow | null>(null);
+  const [cancelOrder, setCancelOrder] = useState<AdminOrderRow | null>(null);
 
   const load = useCallback(
     async (nextTab: AdminOrderTab, nextFilters: AdminOrderFilters, nextLimit: number, cursor?: string | null) => {
@@ -339,6 +372,13 @@ export function AdminOrdersClient({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl font-extrabold">Order Pipeline</h1>
         <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setManualOpen(true)}
+            className="rounded-md border border-line bg-white px-3 py-2 text-sm font-bold"
+          >
+            New Manual Order
+          </button>
           <button
             type="button"
             onClick={() => setPackingOpen((v) => !v)}
@@ -499,7 +539,11 @@ export function AdminOrdersClient({
         </p>
       ) : null}
 
-      <AdminOrdersTable orders={orders} selectedIds={selected} onToggle={toggle} onForceReassign={setReassigning} />
+      <AdminOrdersTable orders={orders} selectedIds={selected} onToggle={toggle} onForceReassign={setReassigning}
+        actorRole={actorRole}
+        onOpenOos={setOosOrder}
+        onOpenCancel={setCancelOrder}
+      />
 
       <div className="flex items-center justify-between text-sm">
         <span className="text-muted">Showing {orders.length} order(s)</span>
@@ -514,6 +558,52 @@ export function AdminOrdersClient({
           </button>
         ) : null}
       </div>
+
+      {manualOpen ? (
+        <ManualOrderModal
+          actorRole={actorRole === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'OPERATIONS_STAFF'}
+          slots={data.slots}
+          defaultDateIst={todayIst}
+          onClose={() => setManualOpen(false)}
+          onCreated={() => {
+            setManualOpen(false);
+            setNotice('Manual order created.');
+            void refresh();
+          }}
+        />
+      ) : null}
+
+      {oosOrder && actorRole === 'SUPER_ADMIN' ? (
+        <OrderOosModal
+          order={oosOrder}
+          onClose={() => setOosOrder(null)}
+          onSuccess={() => {
+            setOosOrder(null);
+            setNotice('OOS recorded.');
+            void refresh();
+          }}
+          onStaleConflict={() => {
+            setOosOrder(null);
+            void refresh();
+          }}
+        />
+      ) : null}
+
+      {cancelOrder && actorRole === 'SUPER_ADMIN' ? (
+        <OrderCancelModal
+          order={cancelOrder}
+          onClose={() => setCancelOrder(null)}
+          onSuccess={() => {
+            setCancelOrder(null);
+            setNotice('Order cancelled.');
+            void refresh();
+          }}
+          onStaleConflict={() => {
+            setCancelOrder(null);
+            void refresh();
+          }}
+        />
+      ) : null}
 
       {reassigning ? (
         <ForceReassignModal
