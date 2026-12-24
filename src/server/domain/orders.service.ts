@@ -89,6 +89,7 @@ export async function listCustomerOrders(userId: string, options: { limit?: numb
   }
 
   const orders = page.map((o) => {
+    /* eslint-disable @typescript-eslint/no-unused-vars -- omitted columns are intentionally dropped from the response */
     const {
       slot_id,
       pod_storage_path,
@@ -99,6 +100,7 @@ export async function listCustomerOrders(userId: string, options: { limit?: numb
       pod_gps_distance_m: _gps,
       ...rest
     } = o as typeof o & Partial<Pick<OrderRow, 'assigned_partner_id' | 'route_sequence' | 'cod_settlement_id' | 'pod_gps_distance_m'>>;
+    /* eslint-enable @typescript-eslint/no-unused-vars */
     return {
       ...rest,
       slot: slotsById.get(slot_id) ?? null,
