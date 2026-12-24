@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import type { AdminOrderTab } from '@/shared/schemas/ops';
 import type { listAdminOrders } from '@/server/domain/admin-orders.service';
 import { formatInr } from '@/shared/utils/money';
+import { FilingExportPanel } from '@/components/admin/FilingExportPanel';
 import { ForceReassignModal } from '@/components/admin/ForceReassignModal';
 import { PackingSummaryPanel } from '@/components/admin/PackingSummaryPanel';
 import { ManualOrderModal } from '@/components/admin/ManualOrderModal';
@@ -272,6 +273,7 @@ export function AdminOrdersClient({
   const [notice, setNotice] = useState<string | null>(null);
   const [reassigning, setReassigning] = useState<AdminOrderRow | null>(null);
   const [packingOpen, setPackingOpen] = useState(false);
+  const [exportsOpen, setExportsOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [oosOrder, setOosOrder] = useState<AdminOrderRow | null>(null);
@@ -400,6 +402,14 @@ export function AdminOrdersClient({
           </button>
           <button
             type="button"
+            onClick={() => setExportsOpen((v) => !v)}
+            aria-expanded={exportsOpen}
+            className="rounded-md border border-line bg-white px-3 py-2 text-sm font-bold"
+          >
+            Exports &amp; GST/ITR-4
+          </button>
+          <button
+            type="button"
             onClick={() => void refresh()}
             disabled={loading}
             className="rounded-md border border-line bg-white px-3 py-2 text-sm font-bold disabled:opacity-60"
@@ -417,6 +427,13 @@ export function AdminOrdersClient({
       </div>
 
       {packingOpen ? <PackingSummaryPanel slots={data.slots} defaultDateIst={todayIst} /> : null}
+      {exportsOpen ? (
+        <FilingExportPanel
+          actorRole={actorRole === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'OPERATIONS_STAFF'}
+          slots={data.slots}
+          defaultDateIst={todayIst}
+        />
+      ) : null}
 
       <div role="tablist" aria-label="Order pipeline tabs" className="flex flex-wrap gap-1">
         {ADMIN_ORDER_TABS.map((t) => (

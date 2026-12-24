@@ -53,7 +53,7 @@
   - Create `src/app/admin/disputes/page.tsx` (`requireRole(['SUPER_ADMIN'])` stealth guard), `src/components/admin/DisputesClient.tsx` (rider fault notes, GPS `> 250m` review flag, 5-min signed POD preview, `₹0..post-OOS total` deduction input), and `src/components/admin/ManualWalletModal.tsx` (persistent red Debit-First Manual PG Dashboard Refund SOP warning banner per PRD-043/PRD-137).
   - Add component unit tests in `tests/unit/admin-disputes-wallet-ui.test.tsx`.
 
-- [ ] **M4.9 — Multi-Wave Shift COD Settlement (`/admin/cod-shifts`) & GST/ITR-4 Export Panel UI**
+- [x] **M4.9 — Multi-Wave Shift COD Settlement (`/admin/cod-shifts`) & GST/ITR-4 Export Panel UI**
   - Create `src/app/admin/cod-shifts/page.tsx` and `src/components/admin/CodShiftsClient.tsx` (`Partner + Date + Slot` selector, open-orders blocker banner on `409 OPEN_SHIFT_ORDERS`, unsettled DELIVERED COD sum, `RECONCILED` / `SHORTFALL` form with mandatory shortfall note, wave history).
   - Create `src/components/admin/FilingExportPanel.tsx` (wired into `/admin/orders`: `SUPER_ADMIN`-only 4-line GST/ITR-4 Summary Card + 14-col GSTR-1 CSV download; Morning Shift Sheet CSV download for `OPERATIONS_STAFF`/`SUPER_ADMIN`).
   - Add component unit tests in `tests/unit/admin-cod-exports-ui.test.tsx`.
