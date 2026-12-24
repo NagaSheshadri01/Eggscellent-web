@@ -58,7 +58,7 @@
   - Create `src/components/admin/FilingExportPanel.tsx` (wired into `/admin/orders`: `SUPER_ADMIN`-only 4-line GST/ITR-4 Summary Card + 14-col GSTR-1 CSV download; Morning Shift Sheet CSV download for `OPERATIONS_STAFF`/`SUPER_ADMIN`).
   - Add component unit tests in `tests/unit/admin-cod-exports-ui.test.tsx`.
 
-- [ ] **M4.10 — Expand Vitest Security Suite 3 with Phase 4 RBAC, Revocation, Upload Magic-Byte & CSV Gates**
+- [x] **M4.10 — Expand Vitest Security Suite 3 with Phase 4 RBAC, Revocation, Upload Magic-Byte & CSV Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Stealth 404 on `/admin/orders`, `/admin/disputes`, `/admin/cod-shifts`, `/delivery`; pre-PIN / deactivated rider `401`/`403`; Force Reassign `403 ASSIGNMENT_REVOKED`; `OPERATIONS_STAFF` `403` on all `SUPER_ADMIN`-only routes (`oos`, `cancel`, `disputes`, `wallet/adjust`, `filing-summary`, `gstr1-export`, manual `PAID_OFFLINE`/₹0 fee); 1.5 MB & `.svg`-renamed-to-`.jpg` POD upload rejections; `=CMD|...` CSV formula escaping; CSRF `403` & byte caps across all Phase 4 mutating routes.
 
 - [ ] **M4.11 — Phase 4 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**

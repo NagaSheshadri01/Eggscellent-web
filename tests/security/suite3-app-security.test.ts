@@ -17,6 +17,10 @@ const h = vi.hoisted(() => ({
   /** Phase 3: seeded in-memory tables. Unseeded tables keep the legacy "empty result" behaviour. */
   tables: {} as Record<string, Record<string, unknown>[]>,
   rpcCalls: [] as string[],
+  /** Phase 4: non-session table reads, storage uploads and an opt-in `users` list for multi-row lookups. */
+  reads: [] as string[],
+  uploads: [] as string[],
+  usersList: null as Record<string, unknown>[] | null,
   rpcError: null as string | null,
   cf: { mode: 'ctx' as 'ctx' | 'throw', env: {} as Record<string, string | undefined> },
   notFoundSentinel: new Error('NEXT_NOT_FOUND_SENTINEL'),
@@ -49,7 +53,9 @@ vi.mock('@/server/supabase/adminClient', () => {
     private patch: Row | null = null;
     private head = false;
     private filters: ((r: Row) => boolean)[] = [];
-    constructor(private readonly table: string) {}
+    constructor(private readonly table: string) {
+      if (table !== 'users' && table !== 'user_sessions') h.reads.push(table);
+    }
     select(columns?: string, options?: { head?: boolean }) {
       this.cols = columns ? columns.split(',').map((c) => c.trim()) : null;
       if (options?.head) this.head = true;
@@ -91,6 +97,9 @@ vi.mock('@/server/supabase/adminClient', () => {
       return this;
     }
     gte() {
+      return this;
+    }
+    lt() {
       return this;
     }
     or() {
@@ -142,7 +151,11 @@ vi.mock('@/server/supabase/adminClient', () => {
       onfulfilled?: ((v: FakeResult) => A | PromiseLike<A>) | null,
       onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
     ): PromiseLike<A | B> {
-      const result: FakeResult = this.seeded() ? this.run() : { data: null, error: null, count: 0 };
+      let result: FakeResult = this.seeded() ? this.run() : { data: null, error: null, count: 0 };
+      if (this.table === 'users' && h.usersList !== null && this.op === 'select') {
+        const matched = h.usersList.filter((r) => this.filters.every((f) => f(r)));
+        result = { data: matched.map((r) => this.project(r)), error: null, count: matched.length };
+      }
       return Promise.resolve(result).then(onfulfilled, onrejected);
     }
   }
@@ -156,18 +169,59 @@ vi.mock('@/server/supabase/adminClient', () => {
       storage: {
         from: () => ({
           createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://signed.test/${path}` }, error: null }),
+          upload: async (path: string) => {
+            h.uploads.push(path);
+            return { data: { path }, error: null };
+          },
         }),
       },
     }),
   };
 });
 
-import { middleware } from '@/middleware';
+import { evaluateMiddleware, middleware } from '@/middleware';
+import AdminOrdersPage from '@/app/admin/orders/page';
+import AdminDisputesPage from '@/app/admin/disputes/page';
+import AdminCodShiftsPage from '@/app/admin/cod-shifts/page';
 import AdminLayout from '@/app/admin/layout';
 import AdminPage from '@/app/admin/page';
 import DeliveryLayout from '@/app/delivery/layout';
 import DeliveryPage from '@/app/delivery/page';
 import { requireApiRole } from '@/server/auth/guards';
+import type { AppRole } from '@/server/auth/sessions';
+import { GET as p4ShiftsGET } from '@/app/api/delivery/shifts/route';
+import { POST as p4DispatchPOST } from '@/app/api/delivery/orders/dispatch/route';
+import { POST as p4PodPOST } from '@/app/api/delivery/orders/[id]/pod/route';
+import { POST as p4CompletePOST } from '@/app/api/delivery/orders/[id]/complete/route';
+import { POST as p4FailPOST } from '@/app/api/delivery/orders/[id]/fail/route';
+import { GET as p4OrdersGET } from '@/app/api/admin/orders/route';
+import { GET as p4PackingGET } from '@/app/api/admin/orders/packing-summary/route';
+import { POST as p4AssignPOST } from '@/app/api/admin/orders/assign/route';
+import { POST as p4ForceReassignPOST } from '@/app/api/admin/orders/force-reassign/route';
+import { GET as p4ManualGET, POST as p4ManualPOST } from '@/app/api/admin/orders/manual/route';
+import { POST as p4OosPOST } from '@/app/api/admin/orders/[id]/oos/route';
+import { POST as p4CancelPOST } from '@/app/api/admin/orders/[id]/cancel/route';
+import { GET as p4DisputesGET } from '@/app/api/admin/disputes/route';
+import { POST as p4ResolvePOST } from '@/app/api/admin/disputes/[id]/resolve/route';
+import { GET as p4WalletGET, POST as p4WalletPOST } from '@/app/api/admin/wallet/adjust/route';
+import { GET as p4CodGET, POST as p4CodPOST } from '@/app/api/admin/cod-shifts/route';
+import { GET as p4FilingGET } from '@/app/api/admin/orders/filing-summary/route';
+import { GET as p4Gstr1GET } from '@/app/api/admin/orders/gstr1-export/route';
+import { GET as p4ShiftSheetGET } from '@/app/api/admin/orders/shift-sheet/route';
+import {
+  adminCancelOrderSchema,
+  adminOosSchema,
+  bulkAssignOrdersSchema,
+  deliveryCompleteSchema,
+  deliveryDispatchSchema,
+  deliveryFailSchema,
+  forceReassignOrderSchema,
+  manualOrderSchema,
+  manualWalletAdjustSchema,
+  resolveDisputeSchema,
+  settleShiftCodSchema,
+} from '@/shared/schemas/ops';
+import { formatIstDate } from '@/shared/utils/istTime';
 import { assertSafeMockOtpConfig } from '@/server/auth/otp.service';
 import { BODY_CAPS, readBoundedBytes } from '@/server/http/request';
 import { GET as meGET, PATCH as mePATCH } from '@/app/api/me/route';
@@ -279,6 +333,10 @@ beforeEach(() => {
   h.writes.length = 0;
   h.tables = {};
   h.rpcCalls.length = 0;
+  h.rpcError = null;
+  h.reads.length = 0;
+  h.uploads.length = 0;
+  h.usersList = null;
   h.cf.mode = 'ctx';
   h.cf.env = { MAINTENANCE_MODE: 'OFF', APP_ENV: 'production' };
 });
@@ -1198,5 +1256,715 @@ describe('Phase 3 static src/ boundary invariants', () => {
       expect(existsSync(full), r).toBe(true);
       expect(readFileSync(full, 'utf8'), r).toMatch(/requireApiRole\(/);
     }
+  });
+});
+
+// ================================================================ PHASE 4 (M4.10)
+// Delivery + Admin ops security gates (PRD-008, PRD-009, PRD-011, PRD-012, PRD-108, PRD-153, PRD-161, PRD-162, PRD-182).
+
+const ORD = '11111111-1111-4111-8111-111111111111';
+const ORD2 = '22222222-2222-4222-8222-222222222222';
+const SLOT = '33333333-3333-4333-8333-333333333333';
+const IDEM = 'idem-key-00000001';
+const TODAY = formatIstDate();
+const EVIL_ORIGIN = 'https://evil.example';
+const NO_STORE = 'private, no-store';
+
+type RouteCtx = { params: Promise<{ id: string }> };
+type P4Handler = (request: Request, ctx: RouteCtx) => Promise<Response>;
+interface P4Route {
+  name: string;
+  method: 'GET' | 'POST';
+  path: string;
+  handler: P4Handler;
+  allowed: readonly AppRole[];
+  schema?: { safeParse(v: unknown): { success: boolean } };
+  body?: Row;
+  multipart?: boolean;
+  cap?: number;
+}
+
+const RIDER: readonly AppRole[] = ['DELIVERY_PARTNER'];
+const OPS: readonly AppRole[] = ['OPERATIONS_STAFF', 'SUPER_ADMIN'];
+const SUPER: readonly AppRole[] = ['SUPER_ADMIN'];
+
+const MANUAL_BODY: Row = {
+  phone: '+919876543210',
+  flat_floor: 'A-101',
+  building_street: 'Green Towers',
+  pincode: '500001',
+  lat: 17.4,
+  lng: 78.4,
+  items: [{ variant_id: ORD, quantity: 1 }],
+  slot_id: SLOT,
+  delivery_date: '2026-12-25',
+  handover_mode: 'DOORSTEP_DROP',
+  payment_mode: 'COD',
+  idempotency_key: IDEM,
+};
+
+const P4_ROUTES: P4Route[] = [
+  { name: 'GET /api/delivery/shifts', method: 'GET', path: '/api/delivery/shifts', handler: p4ShiftsGET, allowed: RIDER },
+  {
+    name: 'POST /api/delivery/orders/dispatch', method: 'POST', path: '/api/delivery/orders/dispatch', handler: p4DispatchPOST,
+    allowed: RIDER, schema: deliveryDispatchSchema, body: { order_ids: [ORD] }, cap: 16 * 1024,
+  },
+  {
+    name: 'POST /api/delivery/orders/[id]/pod', method: 'POST', path: `/api/delivery/orders/${ORD}/pod`, handler: p4PodPOST,
+    allowed: RIDER, multipart: true, cap: 1024 * 1024,
+  },
+  {
+    name: 'POST /api/delivery/orders/[id]/complete', method: 'POST', path: `/api/delivery/orders/${ORD}/complete`, handler: p4CompletePOST,
+    allowed: RIDER, schema: deliveryCompleteSchema, body: { idempotency_key: IDEM },
+  },
+  {
+    name: 'POST /api/delivery/orders/[id]/fail', method: 'POST', path: `/api/delivery/orders/${ORD}/fail`, handler: p4FailPOST,
+    allowed: RIDER, schema: deliveryFailSchema, body: { fault: 'COMPANY', idempotency_key: IDEM },
+  },
+  { name: 'GET /api/admin/orders', method: 'GET', path: '/api/admin/orders', handler: p4OrdersGET, allowed: OPS },
+  { name: 'GET /api/admin/orders/packing-summary', method: 'GET', path: '/api/admin/orders/packing-summary', handler: p4PackingGET, allowed: OPS },
+  {
+    name: 'POST /api/admin/orders/assign', method: 'POST', path: '/api/admin/orders/assign', handler: p4AssignPOST,
+    allowed: OPS, schema: bulkAssignOrdersSchema, body: { partner_id: ORD2, assignments: [{ order_id: ORD }] },
+  },
+  {
+    name: 'POST /api/admin/orders/force-reassign', method: 'POST', path: '/api/admin/orders/force-reassign', handler: p4ForceReassignPOST,
+    allowed: OPS, schema: forceReassignOrderSchema,
+    body: { partner_id: ORD2, order_id: ORD, expected_version: 1, force_reassign: true },
+  },
+  { name: 'GET /api/admin/orders/manual', method: 'GET', path: '/api/admin/orders/manual', handler: p4ManualGET, allowed: OPS },
+  {
+    name: 'POST /api/admin/orders/manual', method: 'POST', path: '/api/admin/orders/manual', handler: p4ManualPOST,
+    allowed: OPS, schema: manualOrderSchema, body: MANUAL_BODY,
+  },
+  {
+    name: 'POST /api/admin/orders/[id]/oos', method: 'POST', path: `/api/admin/orders/${ORD}/oos`, handler: p4OosPOST,
+    allowed: SUPER, schema: adminOosSchema,
+    body: { items: [{ variant_id: ORD2, oos_qty: 1 }], reason: 'Out of stock at hub', idempotency_key: IDEM },
+  },
+  {
+    name: 'POST /api/admin/orders/[id]/cancel', method: 'POST', path: `/api/admin/orders/${ORD}/cancel`, handler: p4CancelPOST,
+    allowed: SUPER, schema: adminCancelOrderSchema, body: { reason: 'Customer asked', restore_stock: true, idempotency_key: IDEM },
+  },
+  { name: 'GET /api/admin/disputes', method: 'GET', path: '/api/admin/disputes', handler: p4DisputesGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/disputes/[id]/resolve', method: 'POST', path: `/api/admin/disputes/${ORD}/resolve`, handler: p4ResolvePOST,
+    allowed: SUPER, schema: resolveDisputeSchema, body: { deduction_paise: 0, note: 'No deduction', idempotency_key: IDEM },
+  },
+  { name: 'GET /api/admin/wallet/adjust', method: 'GET', path: '/api/admin/wallet/adjust', handler: p4WalletGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/wallet/adjust', method: 'POST', path: '/api/admin/wallet/adjust', handler: p4WalletPOST,
+    allowed: SUPER, schema: manualWalletAdjustSchema,
+    body: { user_id: ORD2, direction: 'CREDIT', amount_paise: 100, reason: 'Goodwill credit', idempotency_key: IDEM },
+  },
+  { name: 'GET /api/admin/cod-shifts', method: 'GET', path: '/api/admin/cod-shifts', handler: p4CodGET, allowed: OPS },
+  {
+    name: 'POST /api/admin/cod-shifts', method: 'POST', path: '/api/admin/cod-shifts', handler: p4CodPOST,
+    allowed: OPS, schema: settleShiftCodSchema,
+    body: { partner_id: ORD, shift_date: '2026-12-24', slot_id: SLOT, collected_paise: 0, status: 'RECONCILED', idempotency_key: IDEM },
+  },
+  { name: 'GET /api/admin/orders/filing-summary', method: 'GET', path: '/api/admin/orders/filing-summary', handler: p4FilingGET, allowed: SUPER },
+  { name: 'GET /api/admin/orders/gstr1-export', method: 'GET', path: '/api/admin/orders/gstr1-export', handler: p4Gstr1GET, allowed: SUPER },
+  { name: 'GET /api/admin/orders/shift-sheet', method: 'GET', path: '/api/admin/orders/shift-sheet', handler: p4ShiftSheetGET, allowed: OPS },
+];
+
+const P4_POSTS = P4_ROUTES.filter((r) => r.method === 'POST');
+const P4_JSON_POSTS = P4_POSTS.filter((r) => !r.multipart);
+const routeCases = (routes: P4Route[]) => routes.map((r) => [r.name, r] as const);
+const isAdminRoute = (r: P4Route) => r.path.startsWith('/api/admin/');
+const isDeliveryRoute = (r: P4Route) => r.path.startsWith('/api/delivery/');
+const routeByName = (n: string): P4Route => P4_ROUTES.find((r) => r.name === n) as P4Route;
+
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+
+function setRole(role: AppRole): void {
+  h.db.user = userRow({ role });
+}
+
+function podForm(file: Blob = new Blob([JPEG_BYTES], { type: 'image/jpeg' }), name = 'pod.jpg'): FormData {
+  const form = new FormData();
+  form.append('file', file, name);
+  form.append('pod_source', 'CAMERA');
+  return form;
+}
+
+interface CallOpts {
+  cookie?: string | null;
+  origin?: string | null;
+  referer?: string;
+  body?: BodyInit | null;
+  contentType?: string;
+  duplex?: boolean;
+}
+
+function buildReq(r: P4Route, o: CallOpts = {}): Request {
+  const headers = new Headers();
+  const cookie = o.cookie === undefined ? SESSION_COOKIE : o.cookie;
+  if (cookie) headers.set('cookie', cookie);
+  const origin = o.origin === undefined ? ORIGIN : o.origin;
+  if (origin) headers.set('origin', origin);
+  if (o.referer) headers.set('referer', o.referer);
+  if (r.method === 'GET') return new Request(`${ORIGIN}${r.path}`, { method: 'GET', headers });
+  let body: BodyInit | null;
+  if (o.body !== undefined) {
+    body = o.body;
+    if (o.contentType) headers.set('content-type', o.contentType);
+  } else if (r.multipart) {
+    body = podForm();
+  } else {
+    body = JSON.stringify(r.body ?? {});
+    headers.set('content-type', o.contentType ?? 'application/json');
+  }
+  return new Request(`${ORIGIN}${r.path}`, { method: 'POST', headers, body, ...(o.duplex ? { duplex: 'half' } : {}) } as RequestInit);
+}
+
+const callRoute = (r: P4Route, o: CallOpts = {}): Promise<Response> =>
+  r.handler(buildReq(r, o), { params: Promise.resolve({ id: ORD }) });
+
+async function expectError(res: Response, status: number, code: string): Promise<void> {
+  expect(res.status).toBe(status);
+  const json = (await res.json()) as { error: { code: string } };
+  expect(json.error.code).toBe(code);
+  expect(res.headers.get('cache-control')).toBe(NO_STORE);
+}
+
+function expectNoSideEffects(): void {
+  expect(h.rpcCalls).toEqual([]);
+  expect(h.writes).toEqual([]);
+  expect(h.uploads).toEqual([]);
+  expect(h.reads).toEqual([]);
+}
+
+// ---------------------------------------------------------------- P4.1 Stealth 404 & parallel-render guards
+
+describe('Phase 4 — stealth 404 & parallel-render guards (PRD-009, PRD-182)', () => {
+  const PATHS = ['/admin/orders', '/admin/disputes', '/admin/cod-shifts', '/delivery'];
+  const envs = [
+    { appEnv: 'production', pin: '__Host-eg_pin_gate=gate-token', session: '__Host-eg_session=tok' },
+    { appEnv: 'development', pin: 'eg_pin_gate=gate-token', session: 'eg_session=tok' },
+  ];
+
+  describe.each(envs)('evaluateMiddleware (APP_ENV=$appEnv)', ({ appEnv, pin, session }) => {
+    const env = { MAINTENANCE_MODE: 'OFF', APP_ENV: appEnv };
+    const variants: [string, string | undefined][] = [
+      ['no cookie', undefined],
+      ['PIN-gate cookie only', pin],
+      ['blank session cookie', `${session.split('=')[0]}=`],
+    ];
+    it.each(PATHS.flatMap((p) => variants.map(([label, cookie]) => [p, label, cookie] as const)))(
+      '%s with %s returns bare 404 (no redirect, noindex)',
+      (path, _label, cookie) => {
+        const res = evaluateMiddleware(mreq(path, cookie), env);
+        expect(res.status).toBe(404);
+        expect(res.headers.get('location')).toBeNull();
+        expect(res.headers.get('x-robots-tag')).toBe('noindex');
+        expect(res.headers.get('cache-control')).toBe(NO_STORE);
+      },
+    );
+
+    it.each(PATHS)('%s passes through when the session cookie is present (cookie-presence only)', (path) => {
+      expect(isPass(evaluateMiddleware(mreq(path, session), env))).toBe(true);
+    });
+  });
+
+  const pageCases: [string, () => Promise<unknown>, AppRole][] = [
+    ['AdminOrdersPage', () => AdminOrdersPage(), 'CUSTOMER'],
+    ['AdminOrdersPage', () => AdminOrdersPage(), 'DELIVERY_PARTNER'],
+    ['AdminDisputesPage', () => AdminDisputesPage(), 'CUSTOMER'],
+    ['AdminDisputesPage', () => AdminDisputesPage(), 'DELIVERY_PARTNER'],
+    ['AdminDisputesPage', () => AdminDisputesPage(), 'OPERATIONS_STAFF'],
+    ['AdminCodShiftsPage', () => AdminCodShiftsPage(), 'CUSTOMER'],
+    ['AdminCodShiftsPage', () => AdminCodShiftsPage(), 'DELIVERY_PARTNER'],
+    ['DeliveryPage', () => DeliveryPage(), 'CUSTOMER'],
+    ['DeliveryPage', () => DeliveryPage(), 'OPERATIONS_STAFF'],
+    ['DeliveryPage', () => DeliveryPage(), 'SUPER_ADMIN'],
+  ];
+
+  it.each(pageCases)('%s throws notFound() for %s with zero DB/RPC calls', async (_name, render, role) => {
+    setRole(role);
+    await expect(render()).rejects.toBe(h.notFoundSentinel);
+    expect(h.reads).toEqual([]);
+    expect(h.rpcCalls).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it('pages throw notFound() when the session is revoked or the user is deactivated', async () => {
+    h.db.session = { ...validSessionRow(), revoked_at: new Date().toISOString() };
+    await expect(AdminOrdersPage()).rejects.toBe(h.notFoundSentinel);
+    h.db.session = validSessionRow();
+    h.db.user = userRow({ role: 'SUPER_ADMIN', is_active: false });
+    await expect(AdminDisputesPage()).rejects.toBe(h.notFoundSentinel);
+    expect(h.reads).toEqual([]);
+    expect(h.rpcCalls).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- P4.2 Pre-PIN, deactivated & role matrix
+
+describe('Phase 4 — pre-PIN, deactivated session & role matrix (PRD-008, PRD-011, PRD-182)', () => {
+  it('covers every Phase 4 route handler', () => {
+    expect(P4_ROUTES.length).toBe(22);
+    expect(P4_POSTS.length).toBe(12);
+  });
+
+  describe('401 for unauthenticated / pre-PIN / revoked / deactivated callers', () => {
+    const scenarios: [string, () => CallOpts][] = [
+      ['no cookie', () => ({ cookie: null })],
+      ['PIN-gate cookie only (production)', () => ({ cookie: '__Host-eg_pin_gate=gate-token' })],
+      [
+        'session cookie with no user_sessions row',
+        () => {
+          h.db.session = null;
+          return {};
+        },
+      ],
+      [
+        'revoked session',
+        () => {
+          h.db.session = { ...validSessionRow(), revoked_at: new Date().toISOString() };
+          return {};
+        },
+      ],
+      [
+        'deactivated user (is_active = false)',
+        () => {
+          h.db.user = userRow({ role: 'SUPER_ADMIN', is_active: false });
+          return {};
+        },
+      ],
+      [
+        'anonymized user',
+        () => {
+          h.db.user = userRow({ role: 'SUPER_ADMIN', anonymized_at: new Date().toISOString() });
+          return {};
+        },
+      ],
+    ];
+    describe.each(scenarios)('%s', (_label, prepare) => {
+      it.each(routeCases(P4_ROUTES))('%s -> 401 UNAUTHENTICATED', async (_n, route) => {
+        const opts = prepare();
+        await expectError(await callRoute(route, opts), 401, 'UNAUTHENTICATED');
+        expectNoSideEffects();
+      });
+    });
+  });
+
+  describe('role matrix (403 FORBIDDEN, zero RPC/DB mutations)', () => {
+    it.each(routeCases(P4_ROUTES))('CUSTOMER -> 403 on %s', async (_n, route) => {
+      setRole('CUSTOMER');
+      await expectError(await callRoute(route), 403, 'FORBIDDEN');
+      expectNoSideEffects();
+    });
+
+    it.each(routeCases(P4_ROUTES.filter(isAdminRoute)))('DELIVERY_PARTNER -> 403 on %s', async (_n, route) => {
+      setRole('DELIVERY_PARTNER');
+      await expectError(await callRoute(route), 403, 'FORBIDDEN');
+      expectNoSideEffects();
+    });
+
+    describe.each(['OPERATIONS_STAFF', 'SUPER_ADMIN'] as const)('%s', (role) => {
+      it.each(routeCases(P4_ROUTES.filter(isDeliveryRoute)))('-> 403 on %s', async (_n, route) => {
+        setRole(role);
+        await expectError(await callRoute(route), 403, 'FORBIDDEN');
+        expectNoSideEffects();
+      });
+    });
+
+    const superOnly = P4_ROUTES.filter((r) => isAdminRoute(r) && r.allowed.length === 1 && r.allowed[0] === 'SUPER_ADMIN');
+
+    it('SUPER_ADMIN-only set covers oos, cancel, disputes, wallet adjust, filing-summary, gstr1-export', () => {
+      expect(superOnly.map((r) => r.name).sort()).toEqual(
+        [
+          'POST /api/admin/orders/[id]/oos',
+          'POST /api/admin/orders/[id]/cancel',
+          'GET /api/admin/disputes',
+          'POST /api/admin/disputes/[id]/resolve',
+          'GET /api/admin/wallet/adjust',
+          'POST /api/admin/wallet/adjust',
+          'GET /api/admin/orders/filing-summary',
+          'GET /api/admin/orders/gstr1-export',
+        ].sort(),
+      );
+    });
+
+    it.each(routeCases(superOnly))('OPERATIONS_STAFF -> 403 on SUPER_ADMIN-only %s', async (_n, route) => {
+      setRole('OPERATIONS_STAFF');
+      await expectError(await callRoute(route), 403, 'FORBIDDEN');
+      expectNoSideEffects();
+    });
+
+    describe('OPERATIONS_STAFF privilege escalation on POST /api/admin/orders/manual', () => {
+      it.each([
+        ['PAID_OFFLINE', { ...MANUAL_BODY, payment_mode: 'PAID_OFFLINE' }],
+        ['COD + waive_delivery_fee', { ...MANUAL_BODY, payment_mode: 'COD', waive_delivery_fee: true }],
+      ])('%s -> 403 with zero RPC/DB mutations', async (_label, body) => {
+        setRole('OPERATIONS_STAFF');
+        const res = await callRoute(routeByName('POST /api/admin/orders/manual'), {
+          body: JSON.stringify(body),
+          contentType: 'application/json',
+        });
+        await expectError(res, 403, 'FORBIDDEN');
+        expect(h.rpcCalls).toEqual([]);
+        expect(h.writes).toEqual([]);
+        expect(h.reads).toEqual([]);
+      });
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P4.3 Rider revocation & PII stripping
+
+describe('Phase 4 — delivery partner revocation & time-bounded PII stripping (PRD-012, PRD-167 #12)', () => {
+  const revokedRow = (status: string): Row => ({
+    id: ORD, status, assigned_partner_id: 'u2', version: 1, delivery_date: TODAY, address_snapshot: {},
+  });
+
+  beforeEach(() => setRole('DELIVERY_PARTNER'));
+
+  it('dispatch -> 403 ASSIGNMENT_REVOKED for an order force-reassigned away', async () => {
+    h.tables.orders = [revokedRow('ASSIGNED')];
+    await expectError(await callRoute(routeByName('POST /api/delivery/orders/dispatch')), 403, 'ASSIGNMENT_REVOKED');
+    expect(h.writes).toEqual([]);
+  });
+
+  it('pod -> 403 ASSIGNMENT_REVOKED with zero Storage upload', async () => {
+    h.tables.orders = [revokedRow('OUT_FOR_DELIVERY')];
+    await expectError(await callRoute(routeByName('POST /api/delivery/orders/[id]/pod')), 403, 'ASSIGNMENT_REVOKED');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it.each(['POST /api/delivery/orders/[id]/complete', 'POST /api/delivery/orders/[id]/fail'])(
+    '%s -> 403 ASSIGNMENT_REVOKED when the RPC rejects a non-assignee',
+    async (name) => {
+      h.rpcError = 'ASSIGNMENT_REVOKED: order is not assigned to this partner';
+      await expectError(await callRoute(routeByName(name)), 403, 'ASSIGNMENT_REVOKED');
+      expect(h.rpcCalls).toHaveLength(1);
+    },
+  );
+
+  describe('GET /api/delivery/shifts', () => {
+    type ShiftOrder = { id: string; customer_phone: string | null; address_snapshot: unknown; navigate_url: string | null };
+    const addr = (tag: string) => ({ flat_floor: tag, building_street: `${tag}-ST`, lat: 17.4, lng: 78.4, pincode: '500001' });
+    const order = (id: string, status: string, date: string, user: string, tag: string): Row => ({
+      id, order_number: `EG-26-${id.slice(0, 2)}`, status, delivery_date: date, slot_id: SLOT, payment_mode: 'COD',
+      payment_status: 'PENDING', total_amount_paise: 10000, cod_settlement_id: null, delivered_at: null,
+      failure_reason: null, pod_storage_path: null, route_sequence: 1, address_snapshot: addr(tag),
+      handover_mode: 'DOORSTEP_DROP', pod_uploaded_at: null, pod_gps_distance_m: null, user_id: user,
+      assigned_partner_id: 'u1', updated_at: '2026-12-24T05:00:00.000Z', version: 1,
+    });
+    const ids = [
+      'a1111111-1111-4111-8111-111111111111',
+      'a2222222-2222-4222-8222-222222222222',
+      'a3333333-3333-4333-8333-333333333333',
+      'a4444444-4444-4444-8444-444444444444',
+      'a5555555-5555-4555-8555-555555555555',
+    ] as [string, string, string, string, string];
+    const getShift = async (date: string) =>
+      (await p4ShiftsGET(
+        new Request(`${ORIGIN}/api/delivery/shifts?date=${date}`, { headers: { cookie: SESSION_COOKIE } }),
+      ).then((r) => r.json())) as { orders: ShiftOrder[] };
+
+    beforeEach(() => {
+      h.usersList = [
+        { id: 'c-active-1', phone: '+919000000001' },
+        { id: 'c-active-2', phone: '+919000000002' },
+        { id: 'c-term', phone: '+919000000009' },
+      ];
+    });
+
+    it("exposes phone/address for active orders and strips them for today's terminal orders", async () => {
+      h.tables.orders = [
+        order(ids[0], 'ASSIGNED', TODAY, 'c-active-1', 'ACTIVE1'),
+        order(ids[1], 'OUT_FOR_DELIVERY', TODAY, 'c-active-2', 'ACTIVE2'),
+        { ...order(ids[2], 'DELIVERED', TODAY, 'c-term', 'TERMINAL1'), delivered_at: '2026-12-24T06:00:00.000Z' },
+        order(ids[3], 'FAILED_UNDELIVERED', TODAY, 'c-term', 'TERMINAL2'),
+        order(ids[4], 'DISPUTED_HOLD', TODAY, 'c-term', 'TERMINAL3'),
+        { ...order('a6666666-6666-4666-8666-666666666666', 'ASSIGNED', TODAY, 'c-term', 'OTHERRIDER'), assigned_partner_id: 'u2' },
+      ];
+      const res = await getShift(TODAY);
+      const byId = new Map(res.orders.map((o) => [o.id, o]));
+      expect(res.orders).toHaveLength(5);
+      for (const [id, phone] of [[ids[0], '+919000000001'], [ids[1], '+919000000002']] as const) {
+        const o = byId.get(id);
+        expect(o?.customer_phone).toBe(phone);
+        expect(o?.address_snapshot).not.toBeNull();
+        expect(typeof o?.navigate_url).toBe('string');
+      }
+      for (const id of [ids[2], ids[3], ids[4]]) {
+        const o = byId.get(id);
+        expect(o?.customer_phone).toBeNull();
+        expect(o?.address_snapshot).toBeNull();
+        expect(o?.navigate_url).toBeNull();
+      }
+      const raw = JSON.stringify(res);
+      expect(raw).not.toContain('TERMINAL');
+      expect(raw).not.toContain('OTHERRIDER');
+      expect(raw).not.toContain('+919000000009');
+    });
+
+    it('past-date queries exclude terminal orders', async () => {
+      h.tables.orders = [
+        order(ids[0], 'ASSIGNED', '2020-01-01', 'c-active-1', 'ACTIVE1'),
+        order(ids[2], 'DELIVERED', '2020-01-01', 'c-term', 'TERMINAL1'),
+        order(ids[3], 'FAILED_UNDELIVERED', '2020-01-01', 'c-term', 'TERMINAL2'),
+        order(ids[4], 'DISPUTED_HOLD', '2020-01-01', 'c-term', 'TERMINAL3'),
+      ];
+      const res = await getShift('2020-01-01');
+      expect(res.orders.map((o) => o.id)).toEqual([ids[0]]);
+      expect(JSON.stringify(res)).not.toContain('TERMINAL');
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P4.4 POD upload defenses
+
+describe('Phase 4 — POD upload magic-byte, 1 MB streaming cap & path-injection defenses (PRD-108, PRD-161, PRD-162, PRD-182)', () => {
+  const pod = routeByName('POST /api/delivery/orders/[id]/pod');
+  const complete = routeByName('POST /api/delivery/orders/[id]/complete');
+
+  beforeEach(() => {
+    setRole('DELIVERY_PARTNER');
+    h.tables.orders = [
+      { id: ORD, status: 'OUT_FOR_DELIVERY', assigned_partner_id: 'u1', delivery_date: TODAY, address_snapshot: { lat: 17.4, lng: 78.4 } },
+    ];
+  });
+
+  it('control: a genuine JPEG is accepted and stored at the server-derived extensionless path', async () => {
+    const res = await callRoute(pod, { body: podForm(new Blob([JPEG_BYTES], { type: 'image/jpeg' }), '../../evil/path.php') });
+    expect(res.status).toBe(200);
+    expect(h.uploads).toEqual([`${TODAY}/${ORD}`]);
+  });
+
+  it('streaming 1.5 MB body with no Content-Length -> 413 PAYLOAD_TOO_LARGE before any upload', async () => {
+    const res = await callRoute(pod, {
+      body: chunkedStream(1.5 * 1024 * 1024),
+      contentType: 'multipart/form-data; boundary=x',
+      duplex: true,
+    });
+    await expectError(res, 413, 'PAYLOAD_TOO_LARGE');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it.each([
+    ['SVG renamed to pod.jpg with spoofed image/jpeg', '<svg onload="alert(1)"/>'],
+    ['HTML renamed to pod.jpg with spoofed image/jpeg', '<html><script>alert(1)</script></html>'],
+  ])('%s -> 400 INVALID_MEDIA_TYPE (zero upload, zero DB write)', async (_label, text) => {
+    const res = await callRoute(pod, { body: podForm(new Blob([text], { type: 'image/jpeg' }), 'pod.jpg') });
+    await expectError(res, 400, 'INVALID_MEDIA_TYPE');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+    expect(h.rpcCalls).toEqual([]);
+  });
+
+  it('spoofed pod_storage_path multipart key -> 400 VALIDATION_ERROR', async () => {
+    const form = podForm();
+    form.append('pod_storage_path', '../../other/order');
+    await expectError(await callRoute(pod, { body: form }), 400, 'VALIDATION_ERROR');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it('application/json Content-Type -> 415 UNSUPPORTED_MEDIA_TYPE', async () => {
+    const res = await callRoute(pod, { body: JSON.stringify({ pod_storage_path: 'x' }), contentType: 'application/json' });
+    await expectError(res, 415, 'UNSUPPORTED_MEDIA_TYPE');
+    expect(h.uploads).toEqual([]);
+  });
+
+  it('complete: client-supplied pod_storage_path in JSON -> 400 VALIDATION_ERROR (Zod .strict())', async () => {
+    const res = await callRoute(complete, {
+      body: JSON.stringify({ idempotency_key: IDEM, pod_storage_path: '2026-12-24/other' }),
+      contentType: 'application/json',
+    });
+    await expectError(res, 400, 'VALIDATION_ERROR');
+    expect(h.rpcCalls).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- P4.5 CSV formula injection
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (quoted) {
+      if (ch === '"' && text.charAt(i + 1) === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text.charAt(i + 1) === '\n') i += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+describe('Phase 4 — CSV formula-injection neutralization (PRD-162, PRD-182)', () => {
+  const FORMULA_START = /^\s*[=+\-@]/;
+  const GSTR1_HEADERS = [
+    'invoice_number', 'order_number', 'delivered_date_ist', 'place_of_supply', 'payment_mode', 'hsn_code', 'total_packs',
+    'items_subtotal_inr', 'delivery_fee_inr', 'exempt_total_inr', 'taxable_total_inr', 'cgst_inr', 'sgst_inr', 'bill_total_inr',
+  ];
+
+  it('shift-sheet: formula payloads in name/flat/building/landmark are prefixed with a single quote', async () => {
+    setRole('OPERATIONS_STAFF');
+    const payloads = ["=CMD|' /C calc'!A0", '+1+1', '-2+3', '@SUM(1+1)', '  =HYPERLINK(http://evil.example)'];
+    h.tables.orders = payloads.map((p, i) => ({
+      id: `b000000${i}-0000-4000-8000-000000000000`, order_number: `EG-26A${i}`, status: 'CONFIRMED', slot_id: SLOT,
+      assigned_partner_id: null, user_id: `cust-${i}`, route_sequence: i + 1,
+      address_snapshot: { flat_floor: p, building_street: p, landmark: p, pincode: '500001' },
+      handover_mode: 'DOORSTEP_DROP', payment_mode: 'COD', total_amount_paise: 10000, delivery_date: TODAY,
+    }));
+    h.usersList = payloads.map((p, i) => ({ id: `cust-${i}`, full_name: p, phone: '+919999999999' }));
+
+    const res = await p4ShiftSheetGET(
+      new Request(`${ORIGIN}/api/admin/orders/shift-sheet?delivery_date=${TODAY}`, { headers: { cookie: SESSION_COOKIE } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    const rows = parseCsv(await res.text());
+    const header = rows[0] ?? [];
+    const data = rows.slice(1);
+    expect(data).toHaveLength(payloads.length);
+    const col = (name: string) => header.indexOf(name);
+    const textCols = ['customer_name', 'flat_floor', 'building_street', 'landmark'];
+    for (const name of textCols) expect(col(name), name).toBeGreaterThan(-1);
+    for (const r of data) {
+      const seq = Number(r[col('route_sequence')]);
+      const payload = payloads[seq - 1] as string;
+      for (const name of textCols) expect(r[col(name)], name).toBe(`'${payload}`);
+      for (const cell of r) expect(cell).not.toMatch(FORMULA_START);
+    }
+  });
+
+  it('gstr1-export: exact 14 PRD-104 headers, 36-Telangana, no-store, nosniff, formula-neutralized text columns', async () => {
+    setRole('SUPER_ADMIN');
+    const base = {
+      payment_mode: 'COD', subtotal_paise: 10000, delivery_fee_paise: 0, exempt_total_paise: 10000, taxable_total_paise: 0,
+      cgst_total_paise: 0, sgst_total_paise: 0, total_amount_paise: 10000, status: 'DELIVERED', delivered_at: '2026-04-10T05:00:00.000Z',
+    };
+    h.tables.orders = [
+      { ...base, id: ORD, invoice_number: 'EG/26-27/00001', order_number: '@EVIL' },
+      { ...base, id: ORD2, invoice_number: '=EG/26-27/00002', order_number: 'EG-26D0002' },
+    ];
+    const res = await p4Gstr1GET(
+      new Request(`${ORIGIN}/api/admin/orders/gstr1-export?from_date=2026-04-01&to_date=2026-04-30`, { headers: { cookie: SESSION_COOKIE } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('content-type')).toContain('text/csv');
+    const rows = parseCsv(await res.text());
+    expect(rows[0]).toEqual(GSTR1_HEADERS);
+    const data = rows.slice(1);
+    expect(data).toHaveLength(2);
+    for (const r of data) {
+      expect(r).toHaveLength(14);
+      expect(r[3]).toBe('36-Telangana');
+      for (const cell of r) expect(cell).not.toMatch(FORMULA_START);
+    }
+    const flat = data.flat();
+    expect(flat).toContain("'@EVIL");
+    expect(flat).toContain("'=EG/26-27/00002");
+  });
+});
+
+// ---------------------------------------------------------------- P4.6 CSRF, byte caps, strict mass-assignment
+
+describe('Phase 4 — CSRF origin, streaming byte caps & Zod .strict() matrix on all mutating routes (PRD-161, PRD-182)', () => {
+  const asAllowed = (r: P4Route) => setRole(r.allowed[r.allowed.length - 1] as AppRole);
+
+  it.each(routeCases(P4_JSON_POSTS.filter((r) => r.schema)))('fixture body for %s is schema-valid (so strict-key failures are meaningful)', (_n, route) => {
+    expect(route.schema?.safeParse(route.body).success).toBe(true);
+    expect(route.schema?.safeParse({ ...route.body, role: 'SUPER_ADMIN' }).success).toBe(false);
+  });
+
+  describe('CSRF', () => {
+    it.each(routeCases(P4_POSTS))('%s: missing Origin and Referer -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      asAllowed(route);
+      await expectError(await callRoute(route, { origin: null }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+
+    it.each(routeCases(P4_POSTS))('%s: forged cross-origin Origin -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      asAllowed(route);
+      await expectError(await callRoute(route, { origin: EVIL_ORIGIN }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+
+    it.each(routeCases(P4_POSTS))('%s: forged cross-origin Referer (no Origin) -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      asAllowed(route);
+      await expectError(await callRoute(route, { origin: null, referer: `${EVIL_ORIGIN}/page` }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+  });
+
+  describe('streaming byte caps (no Content-Length)', () => {
+    it.each(routeCases(P4_POSTS))('%s: chunked oversized body -> 413 PAYLOAD_TOO_LARGE', async (_n, route) => {
+      asAllowed(route);
+      const total = route.multipart ? 1.5 * 1024 * 1024 : route.cap === 16 * 1024 ? 40 * 1024 : 100 * 1024;
+      const res = await callRoute(route, {
+        body: chunkedStream(total, 8 * 1024),
+        contentType: route.multipart ? 'multipart/form-data; boundary=x' : 'application/json',
+        duplex: true,
+      });
+      await expectError(res, 413, 'PAYLOAD_TOO_LARGE');
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+      expect(h.uploads).toEqual([]);
+    });
+  });
+
+  describe('Zod .strict() mass-assignment', () => {
+    it.each(routeCases(P4_JSON_POSTS))('%s: unknown key { role: "SUPER_ADMIN" } -> 400 VALIDATION_ERROR', async (_n, route) => {
+      asAllowed(route);
+      const res = await callRoute(route, { body: JSON.stringify({ ...route.body, role: 'SUPER_ADMIN' }), contentType: 'application/json' });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+    });
+
+    it('manual: payment_mode "WALLET" -> 400 VALIDATION_ERROR', async () => {
+      setRole('SUPER_ADMIN');
+      const res = await callRoute(routeByName('POST /api/admin/orders/manual'), {
+        body: JSON.stringify({ ...MANUAL_BODY, payment_mode: 'WALLET' }),
+        contentType: 'application/json',
+      });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+    });
+
+    it.each(routeCases(P4_JSON_POSTS))('%s: malformed JSON -> 400 VALIDATION_ERROR', async (_n, route) => {
+      asAllowed(route);
+      await expectError(await callRoute(route, { body: '{not json', contentType: 'application/json' }), 400, 'VALIDATION_ERROR');
+    });
+  });
+
+  describe('Cache-Control: private, no-store on Phase 4 API responses', () => {
+    it.each(routeCases(P4_ROUTES))('%s -> no-store on its response, no Set-Cookie', async (_n, route) => {
+      setRole('CUSTOMER');
+      const res = await callRoute(route);
+      expect(res.headers.get('cache-control')).toBe(NO_STORE);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    });
   });
 });
