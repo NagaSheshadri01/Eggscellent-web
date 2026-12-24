@@ -363,12 +363,15 @@ export async function failDeliveryOrder(
   partnerId: string,
   orderId: string,
   input: { fault: 'COMPANY' | 'CUSTOMER'; reason?: string; idempotency_key: string },
+  ipAddress?: string | null,
 ) {
   const { data, error } = await getAdminClient().rpc('rpc_fail_order_delivery', {
     p_partner_id: partnerId,
     p_order_id: orderId,
     p_failure_fault: input.fault,
     ...(input.reason !== undefined ? { p_failure_reason: input.reason } : {}),
+    // Generated RPC arg type is `string | undefined`; omitting yields the SQL DEFAULT NULL.
+    ...(ipAddress ? { p_ip_address: ipAddress } : {}),
   });
   if (error) throw mapRpcError('delivery: fail failed', error);
   return data;

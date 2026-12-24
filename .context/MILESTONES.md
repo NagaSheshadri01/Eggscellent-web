@@ -18,7 +18,7 @@
   - Create `src/server/domain/media.service.ts` (`import 'server-only'`, binary magic-byte validator for JPEG/PNG/WebP rejecting disguised SVG/HTML/executables with `400`, forcing Storage `Content-Type` from magic bytes, PRD-108/PRD-162) and `src/server/domain/route.service.ts` (nearest-neighbor `route_sequence` ordering from zone Hub Pin + Google Maps per-stop and `<= 9`-waypoint chunked multi-stop URL builders, PRD-051/PRD-136).
   - Add unit tests in `tests/unit/ops-foundation.test.ts`.
 
-- [ ] **M4.2 — Delivery Partner Portal APIs (`/api/delivery/*`)**
+- [x] **M4.2 — Delivery Partner Portal APIs (`/api/delivery/*`)**
   - Create `src/server/domain/delivery.service.ts` (`import 'server-only'`) enforcing PRD-012 time-bounded PII stripping (customer phone & flat/street returned strictly on `ASSIGNED` / `OUT_FOR_DELIVERY`; stripped once `DELIVERED`, `FAILED_UNDELIVERED`, or `DISPUTED_HOLD`), live `assigned_partner_id` checks (`403 ASSIGNMENT_REVOKED`), and `gps_distance_m` calculation (`(0,0)` Null Island / missing GPS -> `NULL`, `> 250m` flag, PRD-108).
   - Create `GET /api/delivery/shifts`, `POST /api/delivery/orders/dispatch`, `POST /api/delivery/orders/[id]/pod` (streaming 1 MB cap via `readBoundedBytes`, magic-byte check, extensionless `pod-photos/{date}/{order_id}` upload to Supabase Storage, DB path save), `POST /api/delivery/orders/[id]/complete` (`rpc_complete_order_delivery` reading `pod_storage_path` strictly from DB), and `POST /api/delivery/orders/[id]/fail` (`rpc_fail_order_delivery`).
   - Add unit tests in `tests/unit/delivery-api.test.ts` covering PRD-012 PII stripping, `403 ASSIGNMENT_REVOKED`, 1 MB cap / spoofed SVG rejection, Null Island GPS, and Company vs. Customer fault branching.
