@@ -42,7 +42,7 @@
   - Create `GET/PUT /api/subscriptions/ledger` (projects upcoming morning deliveries + `automation_schedules.run_time_ist` cutoff + wallet sufficiency; mutates via `rpc_upsert_ledger_override` enforcing `423 CUTOFF_PASSED` on D+1 post-cutoff and rejecting same-variant `ONE_TIME_ADDON`).
   - Add unit tests for subscription lifecycle, orphaned add-on branching, ledger cutoff lock, and IDOR isolation.
 
-- [ ] **M3.7 — Direct Subscribe, Subscription Manager, Orphaned Add-On Modal & Calendar Ledger UI (`/subscriptions`, `/subscriptions/calendar`)**
+- [x] **M3.7 — Direct Subscribe, Subscription Manager, Orphaned Add-On Modal & Calendar Ledger UI (`/subscriptions`, `/subscriptions/calendar`)**
   - Create `src/components/storefront/DirectSubscribeDrawer.tsx` (wired from PDP `VariantSelector`), `src/app/(storefront)/subscriptions/page.tsx`, and `src/components/storefront/SubscriptionsClient.tsx` (active/paused plans, Type 1 low-balance warning banner, canonical flat switcher, pause/resume/cancel with Orphaned Add-On modal disclosing One-Time item price + Subscription delivery fee).
   - Create `src/app/(storefront)/subscriptions/calendar/page.tsx` and `src/components/storefront/CalendarLedgerClient.tsx` (scrolling D+1+ calendar, live IST cutoff countdown from `run_time_ist`, SKIP / QTY_CHANGE / ONE_TIME_ADDON picker hiding already-scheduled variants on that date).
   - Add component unit tests for Orphaned Add-On modal, Type 1 low-balance banner, and Add-On picker duplicate-variant filtering.
