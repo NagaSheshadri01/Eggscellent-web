@@ -1,5 +1,5 @@
-Last Completed: M4.2 (verified, pending commit)
-Active Files: src/server/domain/delivery.service.ts, src/app/api/delivery/orders/[id]/pod/route.ts, src/app/api/delivery/orders/[id]/complete/route.ts, src/app/api/delivery/orders/[id]/fail/route.ts, tests/unit/delivery-pod-completion-api.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: M4.3 — Delivery Partner Portal UI (`/delivery`)
-Rejected Approaches: Passing `p_ip_address: null` to rpc_fail_order_delivery (generated type is `string | undefined`); omit the key instead so the SQL DEFAULT NULL applies.
+Last Completed: M4.3 (verified, pending commit)
+Active Files: package.json, package-lock.json, src/app/delivery/page.tsx, src/components/delivery/PodCaptureSheet.tsx, src/components/delivery/DeliveryShiftClient.tsx, tests/unit/delivery-ui.test.tsx, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: M4.4 — Admin Order Pipeline, SQL Packing Summary, Bulk Assign & Force Reassign APIs
+Rejected Approaches: `formatPaiseToInr` does not exist; use `formatInr` from src/shared/utils/money.ts. Don't regex-match `disabled` in SSR markup without `\sdisabled=""` (Tailwind `disabled:` classes false-match).
 Blockers: None

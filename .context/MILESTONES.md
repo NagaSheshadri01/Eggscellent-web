@@ -23,7 +23,7 @@
   - Create `GET /api/delivery/shifts`, `POST /api/delivery/orders/dispatch`, `POST /api/delivery/orders/[id]/pod` (streaming 1 MB cap via `readBoundedBytes`, magic-byte check, extensionless `pod-photos/{date}/{order_id}` upload to Supabase Storage, DB path save), `POST /api/delivery/orders/[id]/complete` (`rpc_complete_order_delivery` reading `pod_storage_path` strictly from DB), and `POST /api/delivery/orders/[id]/fail` (`rpc_fail_order_delivery`).
   - Add unit tests in `tests/unit/delivery-api.test.ts` covering PRD-012 PII stripping, `403 ASSIGNMENT_REVOKED`, 1 MB cap / spoofed SVG rejection, Null Island GPS, and Company vs. Customer fault branching.
 
-- [ ] **M4.3 — Mobile-First Delivery Partner Portal UI (`/delivery`)**
+- [x] **M4.3 — Mobile-First Delivery Partner Portal UI (`/delivery`)**
   - Update `src/app/delivery/page.tsx` (preserving `requireRole(['DELIVERY_PARTNER'])` stealth guard) and create `src/components/delivery/DeliveryShiftClient.tsx` + `src/components/delivery/PodCaptureSheet.tsx` (camera default `capture="environment"`, gallery fallback, client-side `browser-image-compression` to `<= 300 KB` WebP/JPEG, optional GPS read, individual per-order completion only).
   - Render (Today + Slot) selector, nearest-neighbor stop cards, phone call link, handover badge, COD collectible / PREPAID badge, per-stop Google Maps **Navigate** button, optional multi-stop route buttons chunked `<= 9` waypoints, bulk/single Dispatch (`OUT_FOR_DELIVERY`), Company/Customer fault failure sheet (mandatory note on Customer Fault), and hub COD summary.
   - Add component unit tests in `tests/unit/delivery-ui.test.tsx`.
