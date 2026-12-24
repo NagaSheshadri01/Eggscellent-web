@@ -37,7 +37,7 @@
   - Create `src/app/(storefront)/wallet/page.tsx` and `src/components/storefront/WalletClient.tsx` displaying spendable vs. locked escrow balances, top-up flow, non-withdrawable notice, and IST double-entry ledger.
   - Add unit tests for pagination bounds, `422 CAP_EXCEEDED`, deletion freeze, and stub top-up confirmation.
 
-- [ ] **M3.6 — Direct Subscriptions, Canonical Address & Calendar Ledger APIs (`/api/subscriptions*`)**
+- [x] **M3.6 — Direct Subscriptions, Canonical Address & Calendar Ledger APIs (`/api/subscriptions*`)**
   - Create `GET/POST /api/subscriptions` (lists active/paused plans + canonical address + next-day wallet sufficiency; creates subscription enforcing 1-per-parent `409 DUPLICATE_SUBSCRIPTION`, `allow_subscription`, `subscription_in_stock`, serviceable flat, deletion freeze), `PATCH /api/subscriptions/[id]` (invokes `rpc_pause_or_cancel_subscription` with `orphan_addon_action: 'CANCEL' | 'KEEP_ONE_TIME'`, IDOR 404), and `PUT /api/subscriptions/address` (invokes `rpc_update_subscription_address`).
   - Create `GET/PUT /api/subscriptions/ledger` (projects upcoming morning deliveries + `automation_schedules.run_time_ist` cutoff + wallet sufficiency; mutates via `rpc_upsert_ledger_override` enforcing `423 CUTOFF_PASSED` on D+1 post-cutoff and rejecting same-variant `ONE_TIME_ADDON`).
   - Add unit tests for subscription lifecycle, orphaned add-on branching, ledger cutoff lock, and IDOR isolation.
