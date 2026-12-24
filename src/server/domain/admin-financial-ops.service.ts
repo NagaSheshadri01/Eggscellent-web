@@ -2,7 +2,8 @@ import 'server-only';
 import { z } from 'zod';
 import { assertServiceableCoordinates } from '@/server/domain/geo.service';
 import { HttpError } from '@/server/http/errors';
-import { logError } from '@/server/http/redact';
+import { filterBillableOrderItems, normalizePodObjectPath } from '@/server/domain/orders.service';
+import { logError, logWarn } from '@/server/http/redact';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import { istDateSchema, uuidSchema } from '@/shared/schemas/commerce';
 import type {
@@ -326,3 +327,102 @@ export const manualLookupQuerySchema = z.strictObject({
   delivery_date: z.string().optional(),
   slot_id: z.string().optional(),
 });
+
+const limitSchema = z.coerce.number().int().min(1).max(100).default(25);
+
+export const adminDisputesQuerySchema = z.strictObject({ limit: limitSchema });
+
+export const adminWalletAuditQuerySchema = z
+  .strictObject({
+    user_id: uuidSchema.optional(),
+    phone: z.string().trim().min(1).max(20).optional(),
+    limit: limitSchema,
+  })
+  .refine((q) => (q.user_id === undefined) !== (q.phone === undefined), {
+    message: 'Provide exactly one of user_id or phone.',
+  });
+
+/* ───────────── Dispute queue ───────────── */
+
+const DISPUTE_POD_TTL_SECONDS = 300;
+const POD_GPS_REVIEW_THRESHOLD_M = 250;
+const PERSON_COLUMNS = 'id, full_name, phone';
+const DISPUTE_ORDER_COLUMNS =
+  'id, order_number, user_id, assigned_partner_id, slot_id, delivery_date, status, payment_mode, payment_status, total_amount_paise, locked_amount_paise, pod_storage_path, pod_purged_at, pod_uploaded_at, pod_source, pod_gps_distance_m, failure_fault, failure_reason, updated_at';
+const DISPUTE_ITEM_COLUMNS =
+  'id, order_id, variant_id, product_name_snapshot, variant_label_snapshot, quantity, oos_refunded_qty, unit_price_paise, line_total_paise';
+
+export async function listAdminDisputes(query: { limit?: number }) {
+  const limit = Math.min(Math.max(Math.trunc(query.limit ?? 25), 1), 100);
+  const db = getAdminClient();
+  const orderRes = await db
+    .from('orders')
+    .select(DISPUTE_ORDER_COLUMNS)
+    .eq('status', 'DISPUTED_HOLD')
+    .order('updated_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(limit);
+  if (orderRes.error) throw mapAdminFinancialRpcError(orderRes.error);
+  const orders = orderRes.data ?? [];
+  if (orders.length === 0) return { disputes: [], count: 0, limit };
+
+  const ids = orders.map((o) => o.id);
+  const personIds = [...new Set(orders.flatMap((o) => [o.user_id, o.assigned_partner_id]).filter((x): x is string => !!x))];
+  const slotIds = [...new Set(orders.map((o) => o.slot_id))];
+  const [peopleRes, slotRes, itemRes] = await Promise.all([
+    db.from('users').select(PERSON_COLUMNS).in('id', personIds),
+    db.from('delivery_slots').select('id, name, slot_type, window_start, window_end').in('id', slotIds),
+    db.from('order_items').select(DISPUTE_ITEM_COLUMNS).in('order_id', ids),
+  ]);
+  if (peopleRes.error) throw mapAdminFinancialRpcError(peopleRes.error);
+  if (slotRes.error) throw mapAdminFinancialRpcError(slotRes.error);
+  if (itemRes.error) throw mapAdminFinancialRpcError(itemRes.error);
+  const people = new Map((peopleRes.data ?? []).map((u) => [u.id, u]));
+  const slots = new Map((slotRes.data ?? []).map((sl) => [sl.id, sl]));
+  const items = itemRes.data ?? [];
+
+  const disputes = await Promise.all(
+    orders.map(async (row) => {
+      let pod_signed_url: string | null = null;
+      if (row.pod_storage_path !== null && row.pod_purged_at === null) {
+        try {
+          const signed = await db.storage
+            .from('pod-photos')
+            .createSignedUrl(normalizePodObjectPath(row.pod_storage_path), DISPUTE_POD_TTL_SECONDS);
+          if (signed.error || !signed.data?.signedUrl) {
+            logWarn('admin disputes: POD signing failed', { orderId: row.id, err: signed.error });
+          } else {
+            pod_signed_url = signed.data.signedUrl;
+          }
+        } catch (err) {
+          logWarn('admin disputes: POD signing threw', { orderId: row.id, err });
+        }
+      }
+      return {
+        id: row.id,
+        order_number: row.order_number,
+        delivery_date: row.delivery_date,
+        status: row.status,
+        payment_mode: row.payment_mode,
+        payment_status: row.payment_status,
+        total_amount_paise: row.total_amount_paise,
+        locked_amount_paise: row.locked_amount_paise,
+        customer: people.get(row.user_id) ?? null,
+        partner: row.assigned_partner_id ? (people.get(row.assigned_partner_id) ?? null) : null,
+        slot: slots.get(row.slot_id) ?? null,
+        items: filterBillableOrderItems(items.filter((i) => i.order_id === row.id).map(({ order_id: _o, ...rest }) => rest)),
+        has_pod: Boolean(row.pod_storage_path),
+        pod_purged: Boolean(row.pod_purged_at),
+        pod_signed_url,
+        pod_uploaded_at: row.pod_uploaded_at,
+        pod_source: row.pod_source,
+        pod_gps_distance_m: row.pod_gps_distance_m,
+        gps_review_flagged: (row.pod_gps_distance_m ?? 0) > POD_GPS_REVIEW_THRESHOLD_M,
+        failure_fault: row.failure_fault,
+        failure_reason: row.failure_reason,
+        updated_at: row.updated_at,
+      };
+    }),
+  );
+  return { disputes, count: disputes.length, limit };
+}

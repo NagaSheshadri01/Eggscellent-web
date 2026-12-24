@@ -1,5 +1,5 @@
-Last Completed: M4.4 (verified, pending commit)
-Active Files: src/shared/types/database.types.ts, tests/db/suite1-lockdown.test.ts, src/server/domain/admin-orders.service.ts, src/app/api/admin/orders/{route,packing-summary/route,assign/route,force-reassign/route}.ts, tests/unit/admin-orders-api.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: M4.5 — Admin Manual Orders, 4-Mode OOS / Cancel, Dispute Resolution & Manual Wallet APIs
-Rejected Approaches: None. Note: search `q` escapes %/_ with a backslash after stripping `,()\"*`; tests must expect `\_` in or-filters.
+Last Completed: M4.5 (M4.5a + M4.5b; verified, pending commit)
+Active Files: src/server/domain/admin-financial-ops.service.ts, src/app/api/admin/disputes/route.ts, src/app/api/admin/disputes/[id]/resolve/route.ts, src/app/api/admin/wallet/adjust/route.ts, tests/unit/admin-disputes-wallet-api.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: M4.6 — Multi-Wave Shift COD Settlement, GST/ITR-4 Filing Summary, 14-Col GSTR-1 CSV & Shift Sheet APIs
+Rejected Approaches: None.
 Blockers: None

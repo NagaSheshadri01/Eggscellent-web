@@ -33,7 +33,7 @@
   - Create `GET /api/admin/orders`, `GET /api/admin/orders/packing-summary`, `POST /api/admin/orders/assign`, and `POST /api/admin/orders/force-reassign` (invoking `rpc_assign_or_reassign_orders`, `force_reassign: true` + `expected_version` -> `409 STALE_ORDER_VERSION` / `409 ALREADY_DELIVERED`, 0s revocation, audit log).
   - Add unit tests in `tests/unit/admin-orders-api.test.ts`.
 
-- [ ] **M4.5 — Admin Manual Orders, 4-Mode OOS / Cancel, Dispute Resolution & Manual Wallet APIs**
+- [x] **M4.5 — Admin Manual Orders, 4-Mode OOS / Cancel, Dispute Resolution & Manual Wallet APIs**
   - Create `POST /api/admin/orders/manual` (`OPERATIONS_STAFF`: COD + standard fee only; `SUPER_ADMIN`: COD / `PAID_OFFLINE` / ₹0 fee override; never debits customer wallet; auto-upserts unregistered callers + duplicate Date+Slot detection via `rpc_admin_create_manual_order`).
   - Create `SUPER_ADMIN`-only `POST /api/admin/orders/[id]/oos` (`rpc_admin_mark_order_oos`, never restores stock, auto-promotes 0 net qty to Total OOS), `POST /api/admin/orders/[id]/cancel` (`rpc_admin_cancel_order`, optional stock restore), `POST /api/admin/disputes/[id]/resolve` (`rpc_resolve_dispute`), and `POST /api/admin/wallet/adjust` (`rpc_admin_adjust_wallet`, enforcing available-balance floor).
   - Add unit tests in `tests/unit/admin-financial-ops-api.test.ts` verifying role gating (`OPERATIONS_STAFF` 403 on `SUPER_ADMIN`-only routes and `PAID_OFFLINE`/₹0 fee).
