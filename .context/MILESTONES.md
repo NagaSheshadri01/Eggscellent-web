@@ -57,7 +57,7 @@
   - Wire Notification Drawer into `StorefrontHeader.tsx` and create `src/app/(storefront)/profile/page.tsx` + `src/components/storefront/ProfileClient.tsx` (name edit, standalone DPDP plain-language notice per PRD-032, audited WhatsApp marketing opt-in toggle, DPDP deletion request/cancel workflow).
   - Add unit tests for notifications and deletion blockers + reversal.
 
-- [ ] **M3.10 — Expand Vitest Security Suite 3 with Phase 3 IDOR, Freeze & CSRF Gates**
+- [x] **M3.10 — Expand Vitest Security Suite 3 with Phase 3 IDOR, Freeze & CSRF Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Customer A requesting Customer B's `/api/orders/{B}/bill`, `/api/orders/{B}/pod`, `/api/addresses/{B}`, and `/api/subscriptions/{B}` -> `404`; pending-deletion account freeze blocking checkout, subscription creation, and wallet top-up; CSRF `403 ORIGIN_MISMATCH` and streaming byte caps across all Phase 3 mutating routes.
 
 - [ ] **M3.11 — Phase 3 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
