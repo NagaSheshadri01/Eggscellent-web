@@ -1,5 +1,5 @@
-Last Completed: Phase 3 Archived (M3.1–M3.11 verified, 27 RPCs, 708/708 tests passing)
-Active Files: .context/ARCHIVE.md, .context/MILESTONES.md, .context/CONVENTIONS.md, .context/CURRENT_STATE.md
-Next Step: Execute M4.1 (Phase 4 Ops/Delivery Zod Schemas, Magic-Byte Media Guard, CSV Escaper & Nearest-Neighbor Route Helper) in fresh Phase 4 chat
-Rejected Approaches: TypeScript 6.0.3 (TS2882 on CSS imports, pinned ^5.8.3); esbuild JSX in Vitest 5 (use oxc.jsx in .mts); [inbucket] in supabase/config.toml (removed for CLI v3); hardcoded APP_ENV/MAINTENANCE_MODE in wrangler.jsonc vars; literal overrides.postcss range (use "$postcss"); APP_ENV !== 'production' fail-open stub guards (use explicit allowlist); bare header/footer @media print hide rules (scope :not(.bill-of-supply-sheet *)); premature CSP enforcement before Phase 6 (keep Report-Only until Staging verification)
+Last Completed: M4.1 (verified, pending commit)
+Active Files: src/shared/schemas/ops.ts, src/shared/utils/csv.ts, src/server/domain/media.service.ts, src/server/domain/route.service.ts, tests/unit/ops-foundation.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: M4.2 — Delivery Partner Portal APIs (`/api/delivery/*`)
+Rejected Approaches: None
 Blockers: None

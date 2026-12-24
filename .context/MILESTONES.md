@@ -12,7 +12,7 @@
 
 ## Active Phase: Phase 4 — Delivery Portal, Daily Dispatch & GST/ITR-4
 
-- [ ] **M4.1 — Phase 4 Ops/Delivery Zod Schemas, Magic-Byte Media Guard, CSV Escaper & Nearest-Neighbor Route Helper**
+- [x] **M4.1 — Phase 4 Ops/Delivery Zod Schemas, Magic-Byte Media Guard, CSV Escaper & Nearest-Neighbor Route Helper**
   - Create `src/shared/schemas/ops.ts` (strict `.strict()` Zod schemas for delivery shift queries, dispatch, completion, doorstep failure, admin order filters, bulk assign, force reassign with `force_reassign: true` + `expected_version`, manual orders, partial/total OOS, pre-dispatch cancel, dispute resolution, manual wallet adjust, shift COD settlement, filing date ranges `<= 92d` / FY, and shift sheet export).
   - Create `src/shared/utils/csv.ts` (RFC-4180 CSV serializer neutralizing formula cells starting with `=`, `+`, `-`, `@` including leading-whitespace variants by prefixing `'`, PRD-162).
   - Create `src/server/domain/media.service.ts` (`import 'server-only'`, binary magic-byte validator for JPEG/PNG/WebP rejecting disguised SVG/HTML/executables with `400`, forcing Storage `Content-Type` from magic bytes, PRD-108/PRD-162) and `src/server/domain/route.service.ts` (nearest-neighbor `route_sequence` ordering from zone Hub Pin + Google Maps per-stop and `<= 9`-waypoint chunked multi-stop URL builders, PRD-051/PRD-136).
