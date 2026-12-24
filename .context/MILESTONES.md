@@ -52,7 +52,7 @@
   - Create `src/app/(storefront)/orders/page.tsx`, `src/components/storefront/OrdersClient.tsx`, and `src/app/(storefront)/orders/[id]/bill/page.tsx` (A4/thermal `@media print` HTML Bill of Supply with 0 server PDF bytes, frozen legal header, GSTIN, 14-digit FSSAI, Place of Supply `36-Telangana`, HSN `0407`, net delivered quantities, and Print/Save button).
   - Add unit tests for IDOR 404, `409 BILL_NOT_AVAILABLE`, post-OOS net-qty filtering, and Bill of Supply markup.
 
-- [ ] **M3.9 — In-App Notifications, Profile DPDP Consents & Account Deletion Request/Cancel (`/api/notifications`, `/api/account/delete-request`, `/profile`)**
+- [x] **M3.9 — In-App Notifications, Profile DPDP Consents & Account Deletion Request/Cancel (`/api/notifications`, `/api/account/delete-request`, `/profile`)**
   - Create `GET/POST /api/notifications` (CUSTOMER, newest-first list + unread count, mark single/all read, `private, no-store`) and `POST/DELETE /api/account/delete-request` (CUSTOMER, CSRF; POST checks all PRD-036/PRD-110 blockers — open orders, pending top-ups, open grievances, wallet > ₹0 -> `409` with exact blocker reasons, sets `deletion_requested_at = NOW()`; DELETE cancels pending request and lifts freeze).
   - Wire Notification Drawer into `StorefrontHeader.tsx` and create `src/app/(storefront)/profile/page.tsx` + `src/components/storefront/ProfileClient.tsx` (name edit, standalone DPDP plain-language notice per PRD-032, audited WhatsApp marketing opt-in toggle, DPDP deletion request/cancel workflow).
   - Add unit tests for notifications and deletion blockers + reversal.
