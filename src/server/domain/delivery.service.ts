@@ -1,14 +1,14 @@
 import 'server-only';
 import distance from '@turf/distance';
-import { buildPodStoragePath, detectAndValidateImageBytes, ALLOWED_POD_IMAGE_FORMATS } from '@/server/domain/media.service';
-import { POD_BUCKET } from '@/server/domain/orders.service';
+import { buildAttemptPodStoragePath, detectAndValidateImageBytes, ALLOWED_POD_IMAGE_FORMATS } from '@/server/domain/media.service';
+import { POD_BUCKET, normalizePodObjectPath } from '@/server/domain/orders.service';
 import {
   buildGoogleMapsChunkedRoutes,
   buildGoogleMapsStopUrl,
   computeNearestNeighborRoute,
 } from '@/server/domain/route.service';
 import { HttpError } from '@/server/http/errors';
-import { logError } from '@/server/http/redact';
+import { logError, logWarn } from '@/server/http/redact';
 import { BODY_CAPS } from '@/server/http/request';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import type { Database } from '@/shared/types/database.types';
@@ -126,6 +126,15 @@ const RPC_MESSAGE: Record<string, string> = {
 };
 
 function mapRpcError(context: string, err: { message?: string }): HttpError {
+  const raw = err.message ?? '';
+  if (/^VALIDATION_ERROR:/.test(raw)) {
+    if (/proof of delivery|\bpod\b/i.test(raw)) {
+      return new HttpError(409, 'POD_REQUIRED', 'Upload a Proof of Delivery photo before completing this order.');
+    }
+    if (/must be OUT_FOR_DELIVERY|not out for delivery/i.test(raw)) {
+      return new HttpError(409, 'INVALID_ORDER_STATE', 'This order is no longer out for delivery. Refreshing your shift.');
+    }
+  }
   const code = /^([A-Z_]+):/.exec(err.message ?? '')?.[1] ?? /\b(ASSIGNMENT_REVOKED|POD_REQUIRED|ALREADY_DELIVERED|INVALID_ORDER_STATE|NOT_FOUND)\b/.exec(err.message ?? '')?.[1];
   const status = code ? RPC_STATUS[code] : undefined;
   if (code && status !== undefined) {
@@ -280,6 +289,20 @@ export async function dispatchDeliveryOrders(partnerId: string, orderIds: readon
 
 /* ───────────── POD upload ───────────── */
 
+async function removePodObjectBestEffort(
+  db: ReturnType<typeof getAdminClient>,
+  objectPath: string,
+  orderId: string,
+  label: string,
+): Promise<void> {
+  try {
+    const rm = await db.storage.from(POD_BUCKET).remove([objectPath]);
+    if (rm.error) logWarn(`delivery: POD ${label} failed`, { orderId, err: rm.error });
+  } catch (err) {
+    logWarn(`delivery: POD ${label} threw`, { orderId, err });
+  }
+}
+
 export async function uploadDeliveryPod(
   partnerId: string,
   orderId: string,
@@ -288,7 +311,7 @@ export async function uploadDeliveryPod(
   const db = getAdminClient();
   const res = await db
     .from('orders')
-    .select('id, status, assigned_partner_id, delivery_date, address_snapshot')
+    .select('id, status, assigned_partner_id, delivery_date, address_snapshot, pod_storage_path')
     .eq('id', orderId)
     .maybeSingle();
   if (res.error) throw new Error(`POD order read failed: ${res.error.message}`);
@@ -305,13 +328,14 @@ export async function uploadDeliveryPod(
     allowed: ALLOWED_POD_IMAGE_FORMATS,
     maxBytes: BODY_CAPS.MEDIA_OR_WHATSAPP,
   });
-  const storagePath = buildPodStoragePath(order.delivery_date, order.id);
+  const previousPodPath: string | null = order.pod_storage_path ?? null;
+  const storagePath = buildAttemptPodStoragePath(order.delivery_date, order.id);
   const { lat, lng } = snapshotCoords(order.address_snapshot);
   const gps = computePodGpsDistanceMeters(lat, lng, input.gpsLat, input.gpsLng);
 
   const up = await db.storage.from(POD_BUCKET).upload(storagePath, input.fileBytes, {
     contentType: verified.contentType,
-    upsert: true,
+    upsert: false,
   });
   if (up.error) {
     logError('delivery: POD upload failed', { orderId, err: up.error });
@@ -332,8 +356,14 @@ export async function uploadDeliveryPod(
     .eq('status', 'OUT_FOR_DELIVERY')
     .select('id')
     .maybeSingle();
-  if (upd.error) throw new Error(`POD order update failed: ${upd.error.message}`);
-  if (!upd.data) throw new HttpError(403, 'ASSIGNMENT_REVOKED', 'This order is no longer assigned to you.');
+  if (upd.error || !upd.data) {
+    await removePodObjectBestEffort(db, storagePath, orderId, 'orphan cleanup');
+    if (upd.error) throw new Error(`POD order update failed: ${upd.error.message}`);
+    throw new HttpError(403, 'ASSIGNMENT_REVOKED', 'This order is no longer assigned to you.');
+  }
+  if (previousPodPath && normalizePodObjectPath(previousPodPath) !== storagePath) {
+    await removePodObjectBestEffort(db, normalizePodObjectPath(previousPodPath), orderId, 'superseded cleanup');
+  }
 
   return {
     order_id: orderId,

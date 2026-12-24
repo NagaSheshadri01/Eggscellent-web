@@ -4,6 +4,7 @@ type Row = Record<string, any>;
 const store: Record<string, Row[]> = {};
 let beforeUpdate: ((table: string) => void) | null = null;
 const uploads: Array<{ path: string; bytes: Uint8Array; opts: Row }> = [];
+const removals: string[][] = [];
 const rpcCalls: Array<{ fn: string; args: Row }> = [];
 let rpcResult: { data: unknown; error: { message: string } | null } = { data: null, error: null };
 let updateCount = 0;
@@ -47,6 +48,10 @@ vi.mock('@/server/supabase/adminClient', () => ({
           uploads.push({ path, bytes, opts });
           return Promise.resolve({ data: { path }, error: null });
         },
+        remove: (paths: string[]) => {
+          removals.push(paths);
+          return Promise.resolve({ data: [], error: null });
+        },
       }),
     },
   }),
@@ -54,7 +59,7 @@ vi.mock('@/server/supabase/adminClient', () => ({
 
 const requireApiRole = vi.fn();
 vi.mock('@/server/auth/guards', () => ({ requireApiRole: (...a: unknown[]) => requireApiRole(...a) }));
-vi.mock('@/server/http/redact', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
+vi.mock('@/server/http/redact', () => ({ logError: vi.fn(), logInfo: vi.fn(), logWarn: vi.fn() }));
 
 import { POST as completePOST } from '@/app/api/delivery/orders/[id]/complete/route';
 import { POST as failPOST } from '@/app/api/delivery/orders/[id]/fail/route';
@@ -113,6 +118,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   beforeUpdate = null;
   uploads.length = 0;
+  removals.length = 0;
   rpcCalls.length = 0;
   updateCount = 0;
   rpcResult = { data: null, error: null };
@@ -136,9 +142,10 @@ describe('POST /api/delivery/orders/[id]/pod', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(uploads).toHaveLength(1);
-    expect(uploads[0]!.path).toBe(`${TODAY}/${OID}`);
-    expect(uploads[0]!.opts.contentType).toBe(ct);
-    expect(store.orders![0]).toMatchObject({ pod_storage_path: `${TODAY}/${OID}`, pod_source: 'CAMERA', pod_gps_distance_m: 0 });
+    expect(uploads[0]!.path).toMatch(new RegExp(`^${TODAY}/${OID}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`));
+    expect(uploads[0]!.opts).toMatchObject({ contentType: ct, upsert: false });
+    expect(removals).toHaveLength(0);
+    expect(store.orders![0]).toMatchObject({ pod_storage_path: uploads[0]!.path, pod_source: 'CAMERA', pod_gps_distance_m: 0 });
   });
 
   it.each([
@@ -237,6 +244,7 @@ describe('POST /api/delivery/orders/[id]/pod', () => {
     expect(res.status).toBe(403);
     expect((await json(res)).error.code).toBe('ASSIGNMENT_REVOKED');
     beforeUpdate = null;
+    expect(removals).toEqual([[uploads[uploads.length - 1]!.path]]);
 
     store.orders = [order({ status: 'DELIVERED' })];
     res = await podPOST(podReq(), ctx());
@@ -247,6 +255,32 @@ describe('POST /api/delivery/orders/[id]/pod', () => {
     res = await podPOST(podReq(), ctx());
     expect(res.status).toBe(409);
     expect((await json(res)).error.code).toBe('INVALID_ORDER_STATE');
+  });
+});
+
+describe('POD upload evidence integrity', () => {
+  it('CAS failure removes only the new orphan and leaves existing evidence untouched', async () => {
+    const OLD = `${TODAY}/${OID}-11111111-1111-4111-8111-111111111111`;
+    store.orders = [order({ pod_storage_path: OLD })];
+    beforeUpdate = () => {
+      store.orders![0]!.assigned_partner_id = OTHER;
+    };
+    const res = await podPOST(podReq(), ctx());
+    expect(res.status).toBe(403);
+    expect((await json(res)).error.code).toBe('ASSIGNMENT_REVOKED');
+    expect(removals).toEqual([[uploads[0]!.path]]);
+    expect(removals[0]).not.toContain(OLD);
+    expect(store.orders![0]!.pod_storage_path).toBe(OLD);
+  });
+
+  it('replacing an existing POD removes the superseded object after CAS success', async () => {
+    const OLD = `${TODAY}/${OID}-11111111-1111-4111-8111-111111111111`;
+    store.orders = [order({ pod_storage_path: OLD })];
+    const res = await podPOST(podReq(), ctx());
+    expect(res.status).toBe(200);
+    expect(uploads[0]!.opts.upsert).toBe(false);
+    expect(removals).toEqual([[OLD]]);
+    expect(store.orders![0]!.pod_storage_path).toBe(uploads[0]!.path);
   });
 });
 
@@ -273,13 +307,22 @@ describe('POST /api/delivery/orders/[id]/complete', () => {
     expect((await json(res)).idempotent_replay).toBe(true);
   });
 
-  it('maps VALIDATION_ERROR to a safe 400 without leaking SQL text', async () => {
+  it('maps missing POD VALIDATION_ERROR to 409 POD_REQUIRED without leaking SQL text', async () => {
     rpcResult = { data: null, error: { message: 'VALIDATION_ERROR: Photo POD must be uploaded before completing delivery' } };
+    const res = await completePOST(jsonReq({ idempotency_key: KEY }), ctx());
+    expect(res.status).toBe(409);
+    const body = await json(res);
+    expect(body.error.code).toBe('POD_REQUIRED');
+    expect(JSON.stringify(body)).not.toContain('Photo POD');
+  });
+
+  it('maps other VALIDATION_ERROR to a safe 400 without leaking SQL text', async () => {
+    rpcResult = { data: null, error: { message: 'VALIDATION_ERROR: No store_legal_profiles record configured' } };
     const res = await completePOST(jsonReq({ idempotency_key: KEY }), ctx());
     expect(res.status).toBe(400);
     const body = await json(res);
     expect(body.error.code).toBe('VALIDATION_ERROR');
-    expect(JSON.stringify(body)).not.toContain('Photo POD');
+    expect(JSON.stringify(body)).not.toContain('store_legal_profiles');
   });
 
   it('maps ASSIGNMENT_REVOKED to 403 and rejects extra pod_storage_path', async () => {
@@ -333,6 +376,15 @@ describe('POST /api/delivery/orders/[id]/fail', () => {
       expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
     }
     expect(rpcCalls).toHaveLength(0);
+  });
+
+  it('maps repeat /fail VALIDATION_ERROR (not OUT_FOR_DELIVERY) to 409 INVALID_ORDER_STATE without SQL leak', async () => {
+    rpcResult = { data: null, error: { message: 'VALIDATION_ERROR: Order must be OUT_FOR_DELIVERY before completing delivery' } };
+    const res = await failPOST(jsonReq({ fault: 'COMPANY', idempotency_key: KEY }), ctx());
+    expect(res.status).toBe(409);
+    const body = await json(res);
+    expect(body.error.code).toBe('INVALID_ORDER_STATE');
+    expect(JSON.stringify(body)).not.toContain('must be OUT_FOR_DELIVERY');
   });
 
   it('maps ASSIGNMENT_REVOKED and ALREADY_DELIVERED', async () => {

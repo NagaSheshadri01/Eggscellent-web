@@ -55,3 +55,16 @@ export function buildPodStoragePath(deliveryDateIst: string, orderId: string): s
   }
   return `${deliveryDateIst}/${orderId.toLowerCase()}`;
 }
+
+/**
+ * Per-attempt, extensionless object key `{YYYY-MM-DD}/{order_id}-{attempt_uuid}`.
+ * Unique per upload so uploads can use `upsert: false` and never overwrite existing evidence.
+ */
+export function buildAttemptPodStoragePath(deliveryDateIst: string, orderId: string, attemptId?: string): string {
+  const base = buildPodStoragePath(deliveryDateIst, orderId);
+  const token = (attemptId ?? crypto.randomUUID()).toLowerCase();
+  if (!UUID_RE.test(token)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'attempt id must be a UUID.');
+  }
+  return `${base}-${token}`;
+}

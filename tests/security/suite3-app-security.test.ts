@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   /** Phase 4: non-session table reads, storage uploads and an opt-in `users` list for multi-row lookups. */
   reads: [] as string[],
   uploads: [] as string[],
+  uploadOpts: [] as unknown[],
   usersList: null as Record<string, unknown>[] | null,
   rpcError: null as string | null,
   cf: { mode: 'ctx' as 'ctx' | 'throw', env: {} as Record<string, string | undefined> },
@@ -169,8 +170,9 @@ vi.mock('@/server/supabase/adminClient', () => {
       storage: {
         from: () => ({
           createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://signed.test/${path}` }, error: null }),
-          upload: async (path: string) => {
+          upload: async (path: string, _bytes?: unknown, opts?: unknown) => {
             h.uploads.push(path);
+            h.uploadOpts.push(opts);
             return { data: { path }, error: null };
           },
         }),
@@ -336,6 +338,7 @@ beforeEach(() => {
   h.rpcError = null;
   h.reads.length = 0;
   h.uploads.length = 0;
+  h.uploadOpts.length = 0;
   h.usersList = null;
   h.cf.mode = 'ctx';
   h.cf.env = { MAINTENANCE_MODE: 'OFF', APP_ENV: 'production' };
@@ -1733,7 +1736,9 @@ describe('Phase 4 — POD upload magic-byte, 1 MB streaming cap & path-injection
   it('control: a genuine JPEG is accepted and stored at the server-derived extensionless path', async () => {
     const res = await callRoute(pod, { body: podForm(new Blob([JPEG_BYTES], { type: 'image/jpeg' }), '../../evil/path.php') });
     expect(res.status).toBe(200);
-    expect(h.uploads).toEqual([`${TODAY}/${ORD}`]);
+    expect(h.uploads).toHaveLength(1);
+    expect(h.uploads[0]).toMatch(new RegExp(`^${TODAY}/${ORD}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`));
+    expect(h.uploadOpts[0]).toMatchObject({ upsert: false });
   });
 
   it('streaming 1.5 MB body with no Content-Length -> 413 PAYLOAD_TOO_LARGE before any upload', async () => {

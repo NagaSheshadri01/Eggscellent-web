@@ -423,7 +423,15 @@ export function DeliveryShiftClient({ initialShift, partnerName }: { initialShif
     const res = await mutate(`/api/delivery/orders/${order.id}/fail`, body, order.id);
     if (!res) return;
     if (!res.ok) {
-      setFailError((await readErrorEnvelope(res)).message);
+      const env = await readErrorEnvelope(res.clone());
+      if (res.status === 409 && (env.code === 'INVALID_ORDER_STATE' || env.code === 'ALREADY_DELIVERED')) {
+        setFailOrderId(null);
+        setFailKey(null);
+        setBanner('Order status has already changed — refreshed your shift.');
+        await load(date, slotId);
+        return;
+      }
+      setFailError(env.message);
       return;
     }
     setFailOrderId(null);
