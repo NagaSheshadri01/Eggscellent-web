@@ -48,6 +48,38 @@ async function readError(res: Response): Promise<string> {
   return code ? `${code}: ${message}` : message;
 }
 
+export type ManualRunFeedback = { kind: 'success' | 'info' | 'error'; text: string };
+
+const MANUAL_RUN_FAILED = 'Manual job execution failed.';
+const LEASE_HELD_TEXT = 'Job is already running (active lease held) — skipped duplicate trigger.';
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/** Maps a manual-run HTTP response to safe UI feedback; failed runs never report success. */
+export function formatManualRunFeedback(responseOk: boolean, payload: unknown): ManualRunFeedback {
+  const body = asObject(payload);
+  const result = asObject(body?.result);
+  const error = asObject(body?.error);
+
+  if (!responseOk || body === null || body.ok === false || result?.ok === false) {
+    const text = nonEmptyString(error?.message) ?? nonEmptyString(result?.error) ?? MANUAL_RUN_FAILED;
+    const code = nonEmptyString(error?.code);
+    return { kind: 'error', text: code ? `${code}: ${text}` : text };
+  }
+  if (body.skipped === true || result?.skipped === true) {
+    if (body.reason === 'LEASE_HELD' || result?.reason === 'LEASE_HELD') return { kind: 'info', text: LEASE_HELD_TEXT };
+    return { kind: 'info', text: `Job skipped: ${nonEmptyString(body.reason) ?? nonEmptyString(result?.reason) ?? 'unknown reason'}.` };
+  }
+  if (body.ok === true) return { kind: 'success', text: 'Job executed successfully.' };
+  return { kind: 'error', text: MANUAL_RUN_FAILED };
+}
+
 function statusClass(status: string): string {
   switch (status) {
     case 'SUCCEEDED':
@@ -294,17 +326,13 @@ export function AdminAutomationClient({ initialData }: { initialData: Automation
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(key === 'MORNING_CUTOFF' ? { target_delivery_date: targetDeliveryDate } : {}),
       });
-      if (!res.ok) {
-        setFeedback(key, null, await readError(res));
-        return;
-      }
-      const body = (await res.json()) as {
-        result?: { ok?: boolean; skipped?: boolean; reason?: string };
-      };
-      const r = body.result;
-      const text = r?.skipped ? `Skipped: ${r.reason ?? 'unknown'}` : r?.ok ? 'Job triggered successfully.' : 'Job triggered.';
-      setFeedback(key, text, null);
-      await reload();
+      const payload: unknown = await res.json().catch(() => null);
+      const feedback = formatManualRunFeedback(res.ok, payload);
+      if (feedback.kind === 'error') setFeedback(key, null, feedback.text);
+      else setFeedback(key, feedback.text, null);
+      await reload().catch((e: unknown) => {
+        if (feedback.kind !== 'error') setFeedback(key, null, e instanceof Error ? e.message : 'Request failed.');
+      });
     } catch (e) {
       setFeedback(key, null, e instanceof Error ? e.message : 'Request failed.');
     } finally {

@@ -205,6 +205,40 @@ describe('parents POST / PATCH', () => {
     expect((await parentPATCH(req('PATCH', `/x`, { name: 'N' }), ctx(P1))).status).toBe(403);
   });
 
+  it.each(['ACTIVE', 'PAUSED'])('PATCH is_archived=true with %s subscribers -> 409 and no update', async (status) => {
+    store.subscriptions = [
+      { id: 's1', parent_product_id: P1, variant_id: V1, status },
+      { id: 's2', parent_product_id: P1, variant_id: V1, status: 'CANCELLED' },
+    ];
+    const res = await parentPATCH(req('PATCH', `/api/admin/catalog/parents/${P1}`, { is_archived: true }), ctx(P1));
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('ACTIVE_SUBSCRIBERS_EXIST');
+    expect(store.parent_products![0]!.is_archived).toBe(false);
+    expect(store.parent_products![0]).not.toHaveProperty('updated_at');
+    expect(writeAuditLog).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('PATCH is_archived=true with only CANCELLED subscriptions -> 200', async () => {
+    store.subscriptions = [
+      { id: 's1', parent_product_id: P1, variant_id: V1, status: 'CANCELLED' },
+      { id: 's2', parent_product_id: 'p2', variant_id: 'v-other', status: 'ACTIVE' },
+    ];
+    const res = await parentPATCH(req('PATCH', `/api/admin/catalog/parents/${P1}`, { is_archived: true }), ctx(P1));
+    expect(res.status).toBe(200);
+    expect(store.parent_products![0]!.is_archived).toBe(true);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CATALOG_PARENT_UPDATED', target_id: P1 }));
+  });
+
+  it('PATCH non-archive edits are not blocked by active subscribers', async () => {
+    store.subscriptions = [{ id: 's1', parent_product_id: P1, variant_id: V1, status: 'ACTIVE' }];
+    const renamed = await parentPATCH(req('PATCH', `/api/admin/catalog/parents/${P1}`, { name: 'Renamed' }), ctx(P1));
+    expect(renamed.status).toBe(200);
+    expect(store.parent_products![0]!.name).toBe('Renamed');
+    const unarchive = await parentPATCH(req('PATCH', `/api/admin/catalog/parents/${P1}`, { is_archived: false }), ctx(P1));
+    expect(unarchive.status).toBe(200);
+  });
+
   it('PATCH duplicate slug -> 409', async () => {
     insertError = { code: '23505', message: 'dup' };
     const res = await parentPATCH(req('PATCH', `/x`, { slug: 'b-b' }), ctx(P1));

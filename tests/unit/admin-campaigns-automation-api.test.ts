@@ -56,7 +56,11 @@ vi.mock('@/server/supabase/adminClient', () => ({
 }));
 const requireApiRole = vi.fn();
 vi.mock('@/server/auth/guards', () => ({ requireApiRole: (...a: unknown[]) => requireApiRole(...a) }));
-vi.mock('@/server/http/redact', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
+vi.mock('@/server/http/redact', () => ({
+  logError: vi.fn(),
+  logInfo: vi.fn(),
+  redactString: (s: string) => s.replace(/Bearer\s+\S+/g, 'Bearer [REDACTED]'),
+}));
 const writeAuditLog = vi.fn(async (..._a: unknown[]) => undefined);
 vi.mock('@/server/domain/export.service', () => ({ writeAuditLog: (...a: unknown[]) => writeAuditLog(...a) }));
 let cronEnv: Record<string, unknown> | null = null;
@@ -80,6 +84,7 @@ import { GET as automationGET } from '@/app/api/admin/automation/route';
 import { PATCH as automationPATCH } from '@/app/api/admin/automation/[job_key]/route';
 import { POST as automationRunPOST } from '@/app/api/admin/automation/[job_key]/run/route';
 import { HttpError } from '@/server/http/errors';
+import type { AutomationJobKey } from '@/shared/schemas/admin-config';
 import { addIstDays, formatIstDate } from '@/shared/utils/istTime';
 
 const ORIGIN = 'https://eggscellent.test';
@@ -264,7 +269,12 @@ describe('automation service', () => {
   });
 
   it('runs jobs through the private binding only', async () => {
-    const runJob = vi.fn(async (jobKey: string) => ({ ok: true as const, skipped: false as const, jobKey, executedAt: 'now' }));
+    const runJob = vi.fn(async (jobKey: string) => ({
+      ok: true as const,
+      skipped: false as const,
+      jobKey: jobKey as AutomationJobKey,
+      executedAt: 'now',
+    }));
     const now = new Date('2026-12-25T10:00:00Z');
     const out = await runAutomationJob(actor, 'MORNING_CUTOFF', {}, null, { cronBinding: { runJob }, now });
     expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: '2026-12-26' });
@@ -396,6 +406,58 @@ describe('POST /api/admin/automation/[job_key]/run', () => {
     const failed = await run('PG_EXPIRY', {});
     expect(failed.status).toBe(502);
     expect((await json(failed)).error.code).toBe('CRON_JOB_FAILED');
+  });
+
+  const auditMeta = () =>
+    (writeAuditLog.mock.calls.map((c) => c[0] as Row).find((a) => a.action === 'AUTOMATION_JOB_TRIGGERED') ?? {}).metadata as Row;
+
+  it('maps a failed cron result to 502 CRON_JOB_FAILED with a redacted message and audit ok: 0', async () => {
+    cronEnv = {
+      CRON_WORKER: {
+        runJob: async (jobKey: string) => ({
+          ok: false,
+          skipped: false,
+          jobKey,
+          executedAt: 'now',
+          error: 'upstream rejected Authorization: Bearer sk_live_abcdefgh1234',
+        }),
+      },
+    };
+    const res = await run('PG_EXPIRY', {});
+    expect(res.status).toBe(502);
+    const body = await json(res);
+    expect(body.error.code).toBe('CRON_JOB_FAILED');
+    expect(body.error.message).toContain('upstream rejected');
+    expect(body.error.message).not.toContain('sk_live_abcdefgh1234');
+    expect(body.error.message.length).toBeLessThanOrEqual(240);
+    expect(auditMeta()).toMatchObject({ job_key: 'PG_EXPIRY', ok: 0, skipped: 0, reason: null });
+  });
+
+  it('maps MAINTENANCE_MODE_FULL skip to 503', async () => {
+    cronEnv = { CRON_WORKER: { runJob: async () => ({ ok: false, skipped: true, reason: 'MAINTENANCE_MODE_FULL' }) } };
+    const res = await run('PG_EXPIRY', {});
+    expect(res.status).toBe(503);
+    expect((await json(res)).error.code).toBe('MAINTENANCE_MODE_FULL');
+    expect(auditMeta()).toMatchObject({ ok: 0, skipped: 1, reason: 'MAINTENANCE_MODE_FULL' });
+  });
+
+  it('maps UNKNOWN_JOB_KEY skip to 400', async () => {
+    cronEnv = { CRON_WORKER: { runJob: async () => ({ ok: false, skipped: true, reason: 'UNKNOWN_JOB_KEY' }) } };
+    const res = await run('PG_EXPIRY', {});
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('returns 200 with skipped LEASE_HELD', async () => {
+    cronEnv = {
+      CRON_WORKER: {
+        runJob: async (jobKey: string) => ({ ok: true, skipped: true, jobKey, reason: 'LEASE_HELD', executedAt: 'now' }),
+      },
+    };
+    const res = await run('PG_EXPIRY', {});
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ ok: true, skipped: true, reason: 'LEASE_HELD', job_key: 'PG_EXPIRY' });
+    expect(auditMeta()).toMatchObject({ ok: 1, skipped: 1, reason: 'LEASE_HELD' });
   });
 
   it('rejects CSRF, wrong role and unauthenticated', async () => {

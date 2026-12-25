@@ -124,6 +124,22 @@ export async function updateParentProduct(
   if (existing.error) throw internal('load parent product failed', existing.error);
   if (!existing.data) throw new HttpError(404, 'NOT_FOUND', 'Parent product not found.');
 
+  if (input.is_archived === true) {
+    const subs = await db
+      .from('subscriptions')
+      .select('id', { count: 'exact', head: true })
+      .eq('parent_product_id', parentId)
+      .in('status', ['ACTIVE', 'PAUSED']);
+    if (subs.error) throw internal('count parent subscribers failed', subs.error);
+    if ((subs.count ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        'ACTIVE_SUBSCRIBERS_EXIST',
+        'Cannot archive a product with active or paused subscriptions. Migrate or cancel subscribers first.',
+      );
+    }
+  }
+
   const { data, error } = await db
     .from('parent_products')
     .update({ ...input, updated_at: new Date().toISOString() })

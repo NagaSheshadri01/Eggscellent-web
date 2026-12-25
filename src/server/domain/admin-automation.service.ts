@@ -2,7 +2,7 @@ import 'server-only';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { writeAuditLog } from '@/server/domain/export.service';
 import { HttpError } from '@/server/http/errors';
-import { logError } from '@/server/http/redact';
+import { logError, redactString } from '@/server/http/redact';
 import { getAdminClient } from '@/server/supabase/adminClient';
 import type {
   AutomationJobKey,
@@ -438,9 +438,21 @@ export function resolveMorningCutoffTargetDate(requestedDate?: string, now: Date
   throw new HttpError(400, 'VALIDATION_ERROR', 'target_delivery_date must be tomorrow (D+1), or today before 6:00 AM IST.');
 }
 
+export type CronRunDetails = Record<string, string | number | boolean | null>;
+
+/** Mirrors the 4-variant `CronRunResult` union in cron-worker/src/jobs.ts. */
 export type CronRunResult =
-  | { ok: false; skipped: true; reason: 'MAINTENANCE_MODE_FULL' }
-  | { ok: true; skipped: false; jobKey: string; executedAt: string };
+  | { ok: true; skipped: false; jobKey: AutomationJobKey; executedAt: string; details?: CronRunDetails }
+  | { ok: true; skipped: true; jobKey: AutomationJobKey; reason: 'LEASE_HELD'; executedAt: string; details?: CronRunDetails }
+  | {
+      ok: false;
+      skipped: true;
+      reason: 'MAINTENANCE_MODE_FULL' | 'UNKNOWN_JOB_KEY';
+      jobKey?: string;
+      executedAt?: string;
+      details?: CronRunDetails;
+    }
+  | { ok: false; skipped: false; jobKey: AutomationJobKey; error: string; executedAt: string; details?: CronRunDetails };
 
 /** Mirrors `CronWorkerEntrypoint.runJob` in cron-worker/src/index.ts. */
 export interface CronWorkerBinding {
@@ -507,7 +519,31 @@ export async function runAutomationJob(
       job_key: jobKey,
       target_delivery_date: targetDeliveryDate ?? null,
       ok: result.ok ? 1 : 0,
+      skipped: result.skipped ? 1 : 0,
+      reason: result.skipped ? result.reason : null,
     },
   });
-  return { ok: true as const, job_key: jobKey, target_delivery_date: targetDeliveryDate ?? null, result };
+
+  if (!result.ok) {
+    if (!result.skipped) {
+      throw new HttpError(
+        502,
+        'CRON_JOB_FAILED',
+        redactString(result.error || 'Cron job execution failed.').slice(0, 240),
+      );
+    }
+    if (result.reason === 'MAINTENANCE_MODE_FULL') {
+      throw new HttpError(503, 'MAINTENANCE_MODE_FULL', 'Automation execution is paused while MAINTENANCE_MODE is FULL.');
+    }
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Unknown automation job key.');
+  }
+
+  return {
+    ok: true as const,
+    skipped: result.skipped,
+    reason: result.skipped ? result.reason : null,
+    job_key: jobKey,
+    target_delivery_date: targetDeliveryDate ?? null,
+    result,
+  };
 }

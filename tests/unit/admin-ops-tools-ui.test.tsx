@@ -44,6 +44,7 @@ import {
   AdminAutomationClient,
   AutomationJobCard,
   formatBytesToMb,
+  formatManualRunFeedback,
 } from '@/components/admin/AdminAutomationClient';
 import type { AutomationData } from '@/components/admin/AdminAutomationClient';
 import AdminStaffPage from '@/app/admin/staff/page';
@@ -425,6 +426,55 @@ describe('Automation UI', () => {
   it('formatBytesToMb handles null and values', () => {
     expect(formatBytesToMb(null)).toBe('Not reported yet');
     expect(formatBytesToMb(367001600)).toBe('350.0 MB');
+  });
+
+  describe('formatManualRunFeedback', () => {
+    const result = (over: Record<string, unknown>) => ({ jobKey: 'PG_EXPIRY', executedAt: 'now', ...over });
+
+    it('200 executed -> success', () => {
+      const fb = formatManualRunFeedback(true, {
+        ok: true,
+        skipped: false,
+        reason: null,
+        job_key: 'PG_EXPIRY',
+        target_delivery_date: null,
+        result: result({ ok: true, skipped: false }),
+      });
+      expect(fb).toEqual({ kind: 'success', text: 'Job executed successfully.' });
+    });
+
+    it('200 LEASE_HELD -> info', () => {
+      const fb = formatManualRunFeedback(true, {
+        ok: true,
+        skipped: true,
+        reason: 'LEASE_HELD',
+        job_key: 'PG_EXPIRY',
+        result: result({ ok: true, skipped: true, reason: 'LEASE_HELD' }),
+      });
+      expect(fb).toEqual({ kind: 'info', text: 'Job is already running (active lease held) — skipped duplicate trigger.' });
+    });
+
+    it('502 CRON_JOB_FAILED -> error with safe server message', () => {
+      const fb = formatManualRunFeedback(false, { error: { code: 'CRON_JOB_FAILED', message: 'rpc timeout after 15s' } });
+      expect(fb.kind).toBe('error');
+      expect(fb.text).toContain('rpc timeout after 15s');
+      expect(fb.text).not.toContain('Job triggered');
+    });
+
+    it('503 MAINTENANCE_MODE_FULL -> error', () => {
+      const fb = formatManualRunFeedback(false, {
+        error: { code: 'MAINTENANCE_MODE_FULL', message: 'Automation execution is paused while MAINTENANCE_MODE is FULL.' },
+      });
+      expect(fb.kind).toBe('error');
+      expect(fb.text).toContain('MAINTENANCE_MODE is FULL');
+      expect(fb.text).not.toContain('Job triggered');
+    });
+
+    it('falls back safely on failed result payloads and unparseable bodies', () => {
+      expect(formatManualRunFeedback(true, { ok: true, result: { ok: false, error: 'boom' } })).toEqual({ kind: 'error', text: 'boom' });
+      expect(formatManualRunFeedback(false, null)).toEqual({ kind: 'error', text: 'Manual job execution failed.' });
+      expect(formatManualRunFeedback(true, { ok: false })).toEqual({ kind: 'error', text: 'Manual job execution failed.' });
+    });
   });
 
   it('client renders all 7 job cards with status and last_error', () => {
