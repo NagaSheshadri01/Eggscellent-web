@@ -42,7 +42,7 @@
   - Build `/admin/catalog` (`OPERATIONS_STAFF` stock-toggle view vs. `SUPER_ADMIN` full CRUD, WebP `<= 150 KB` compressed photo upload, subscriber count + 1-click Campaign shortcut, variant archive/migrate modal) and `/admin/settings` (`SUPER_ADMIN`-only Service Zones editor + unserviceable subscriber banner, Slots, Contiguous Fee Slabs, CMS & 6 Legal Policies, Append-Only Legal Profile history).
   - Add component unit tests in `tests/unit/admin-catalog-settings-ui.test.tsx`.
 
-- [ ] **M5.7 — Admin Staff, DPDP Deletions, Campaigns & 7-Job Automation UI (`/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`)**
+- [x] **M5.7 — Admin Staff, DPDP Deletions, Campaigns & 7-Job Automation UI (`/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`)**
   - Build `SUPER_ADMIN`-only pages (line-1 `requireRole(['SUPER_ADMIN'])` stealth guards): `/admin/staff` (Staff/Rider CRUD, audited PIN Reveal modal, customer `cod_blocked`), `/admin/deletions` (blocker summary + mandatory 14-day PG refund/debit warning banner per PRD-050), `/admin/campaigns` (filter builder, SKU pre-filter, WhatsApp cost preview, SQL fan-out send), and `/admin/automation` (all 7 job control cards with `last_run_at`/`last_status`/`last_error`, `WHATSAPP_OUTBOX` dead-letter badge, `DB_HYGIENE_CLEANUP` size badge, `MORNING_CUTOFF` `target_delivery_date` Run Now).
   - Add component unit tests in `tests/unit/admin-ops-tools-ui.test.tsx`.
 
