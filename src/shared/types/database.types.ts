@@ -689,6 +689,9 @@ isOneToOne: false
 "rpc_assign_or_reassign_orders":
 { Args: { "p_actor_user_id": string,"p_assignments": Json,"p_force_reassign"?: boolean,"p_ip_address"?: string,"p_partner_id": string }; Returns: Json
                            },
+"rpc_bulk_update_address_serviceability":
+{ Args: { "p_updates": Json }; Returns: Json
+                           },
 "rpc_calculate_order_quote":
 { Args: { "p_delivery_fee_override_paise"?: number,"p_distance_km": number,"p_fee_scope"?: Database["public"]['Enums']["fee_scope_enum"],"p_items": Json,"p_slot_id": string }; Returns: Json
                            },

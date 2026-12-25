@@ -6,6 +6,30 @@ const pageQueries: Array<{ limit: number | undefined; gt: unknown }> = [];
 const updates: Array<{ id: unknown; patch: Row }> = [];
 const upserts: Array<{ table: string; rows: Row[]; opts: unknown }> = [];
 const inCalls: Array<{ table: string; size: number }> = [];
+const selects: Array<{ table: string; cols: string }> = [];
+const rpcCalls: Array<{ name: string; args: Row }> = [];
+const rpcOverride: { omitCount: boolean; error: unknown; beforeApply: (() => void) | null } = {
+  omitCount: false,
+  error: null,
+  beforeApply: null,
+};
+
+/** Mirrors rpc_bulk_update_address_serviceability: pure UPDATE, non-deleted, CAS on expected lat/lng. */
+function fakeRpc(name: string, args: Row) {
+  rpcCalls.push({ name, args: JSON.parse(JSON.stringify(args)) });
+  if (rpcOverride.error) return Promise.resolve({ data: null, error: rpcOverride.error });
+  rpcOverride.beforeApply?.();
+  let updated = 0;
+  for (const u of (args.p_updates ?? []) as Row[]) {
+    const found = (store.addresses ?? []).find(
+      (r) => r.id === u.id && r.is_deleted === false && r.lat === u.expected_lat && r.lng === u.expected_lng,
+    );
+    if (!found) continue;
+    Object.assign(found, { is_serviceable: u.is_serviceable, service_zone_id: u.service_zone_id, distance_km: u.distance_km });
+    updated += 1;
+  }
+  return Promise.resolve({ data: rpcOverride.omitCount ? null : { updated_count: updated }, error: null });
+}
 
 function builder(table: string) {
   const filters: Array<(r: Row) => boolean> = [];
@@ -14,6 +38,7 @@ function builder(table: string) {
   let sortById = false;
   let patch: Row | null = null;
   let upsertRows: Row[] | null = null;
+  let cols: string | undefined;
   const run = () => {
     if (upsertRows) {
       for (const row of upsertRows) {
@@ -34,10 +59,11 @@ function builder(table: string) {
     if (table === 'addresses') pageQueries.push({ limit: max, gt: gtVal });
     let out = (store[table] ?? []).filter((r) => filters.every((f) => f(r)));
     if (sortById) out = [...out].sort((a, b) => (a.id < b.id ? -1 : 1));
-    return out.slice(0, max).map((r) => ({ ...r }));
+    const pick = cols && cols !== '*' ? cols.split(',').map((c) => c.trim()) : null;
+    return out.slice(0, max).map((r) => (pick ? Object.fromEntries(pick.map((c) => [c, r[c]])) : { ...r }));
   };
   const q: any = {
-    select: () => q,
+    select: (c?: string) => ((cols = c), selects.push({ table, cols: c ?? '*' }), q),
     update: (p: Row) => ((patch = p), q),
     upsert: (rows: Row[], opts: unknown) => (
       upserts.push({ table, rows: rows.map((r) => ({ ...r })), opts }), (upsertRows = rows), q
@@ -53,7 +79,9 @@ function builder(table: string) {
   return q;
 }
 
-vi.mock('@/server/supabase/adminClient', () => ({ getAdminClient: () => ({ from: (t: string) => builder(t) }) }));
+vi.mock('@/server/supabase/adminClient', () => ({
+  getAdminClient: () => ({ from: (t: string) => builder(t), rpc: (n: string, a: Row) => fakeRpc(n, a) }),
+}));
 
 import {
   GEO_REEVAL_IN_CHUNK_SIZE,
@@ -274,10 +302,20 @@ describe('reevaluateAllActiveAddresses', () => {
     updates.length = 0;
     upserts.length = 0;
     inCalls.length = 0;
+    selects.length = 0;
+    rpcCalls.length = 0;
+    rpcOverride.omitCount = false;
+    rpcOverride.error = null;
+    rpcOverride.beforeApply = null;
     store.service_zones = [zone, { ...zone, id: 'z2', is_active: false }];
   });
 
-  it('persists each page with ONE bulk upsert carrying every NOT NULL column (zero per-row updates)', async () => {
+  const RPC = 'rpc_bulk_update_address_serviceability';
+  const UPDATE_KEYS = ['distance_km', 'expected_lat', 'expected_lng', 'id', 'is_serviceable', 'service_zone_id'];
+  const PII_KEYS = ['user_id', 'tag', 'recipient_name', 'flat_floor', 'building_street', 'landmark', 'pincode', 'is_default'];
+  const sentUpdates = () => rpcCalls.flatMap((c) => c.args.p_updates as Row[]);
+
+  it('persists each page with ONE bulk serviceability RPC carrying only non-PII CAS fields (zero upsert/update)', async () => {
     store.addresses = [
       addr('a1', 17.05, 78.05, true, 'z1', 0), // unchanged
       addr('a2', 17.06, 78.06, false, null, 3), // becomes serviceable
@@ -287,22 +325,74 @@ describe('reevaluateAllActiveAddresses', () => {
     const summary = await reevaluateAllActiveAddresses({ pageSize: 2 });
     expect(summary.skipped).toBe(false);
     expect(updates).toHaveLength(0);
-    expect(upserts).toHaveLength(2);
-    expect(upserts.every((u) => u.table === 'addresses')).toBe(true);
-    expect(upserts.map((u) => u.opts)).toEqual([{ onConflict: 'id' }, { onConflict: 'id' }]);
-    expect(upserts.map((u) => u.rows.map((r) => r.id))).toEqual([['a2'], ['a3', 'a4']]);
-    for (const row of upserts.flatMap((u) => u.rows)) {
-      for (const col of ['user_id', 'tag', 'recipient_name', 'flat_floor', 'building_street', 'pincode', 'lat', 'lng']) {
-        expect(row[col]).not.toBeUndefined();
-        expect(row[col]).not.toBeNull();
-      }
+    expect(upserts).toHaveLength(0);
+    expect(rpcCalls).toHaveLength(2);
+    expect(rpcCalls.every((c) => c.name === RPC && Object.keys(c.args).join() === 'p_updates')).toBe(true);
+    expect(rpcCalls.map((c) => (c.args.p_updates as Row[]).map((r) => r.id))).toEqual([['a2'], ['a3', 'a4']]);
+    for (const row of sentUpdates()) {
+      expect(Object.keys(row).sort()).toEqual(UPDATE_KEYS);
+      for (const k of PII_KEYS) expect(row).not.toHaveProperty(k);
       expect(typeof row.distance_km).toBe('number');
       expect(row.distance_km).toBeGreaterThanOrEqual(0);
-      expect(row.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
-      expect(row.created_at).toBe('2026-01-01T00:00:00.000Z');
+      expect(row.distance_km).toBeLessThanOrEqual(9999.99);
     }
-    const a3 = upserts[1]!.rows[0]!;
-    expect(a3).toMatchObject({ is_serviceable: false, service_zone_id: null, distance_km: 4, recipient_name: 'Ravi', is_default: true });
+    expect(rpcCalls[0]!.args.p_updates).toEqual([
+      { id: 'a2', is_serviceable: true, service_zone_id: 'z1', distance_km: expect.any(Number), expected_lat: 17.06, expected_lng: 78.06 },
+    ]);
+    expect(rpcCalls[1]!.args.p_updates).toEqual([
+      { id: 'a3', is_serviceable: false, service_zone_id: null, distance_km: 4, expected_lat: 20, expected_lng: 80 },
+      { id: 'a4', is_serviceable: false, service_zone_id: null, distance_km: 2, expected_lat: 20, expected_lng: 80 },
+    ]);
+    expect(summary.updatedCount).toBe(3);
+  });
+
+  it('reads strictly the 6 non-PII address columns', async () => {
+    store.addresses = [addr('a1', 20, 80, true, 'z1', 1)];
+    await reevaluateAllActiveAddresses();
+    const addrSelects = selects.filter((s) => s.table === 'addresses');
+    expect(addrSelects.length).toBeGreaterThan(0);
+    for (const sel of addrSelects) {
+      expect(sel.cols.split(',').map((c) => c.trim()).sort()).toEqual(
+        ['distance_km', 'id', 'is_serviceable', 'lat', 'lng', 'service_zone_id'],
+      );
+    }
+  });
+
+  it('updatedCount reflects the RPC updated_count when the DB skips concurrently deleted/moved rows', async () => {
+    store.addresses = [
+      addr('a1', 20, 80, true, 'z1', 1),
+      addr('a2', 20, 80, true, 'z1', 1),
+      addr('a3', 20, 80, true, 'z1', 1),
+    ];
+    // Concurrent DPDP delete (a1) and pin move (a2) land between the SELECT and the RPC.
+    rpcOverride.beforeApply = () => {
+      store.addresses = store.addresses!.filter((r) => r.id !== 'a1');
+      store.addresses.find((r) => r.id === 'a2')!.lat = 20.5;
+    };
+    const summary = await reevaluateAllActiveAddresses();
+    expect(rpcCalls).toHaveLength(1);
+    expect(sentUpdates().map((r) => r.id)).toEqual(['a1', 'a2', 'a3']);
+    expect(summary.updatedCount).toBe(1);
+    expect(store.addresses!.map((r) => r.id)).toEqual(['a2', 'a3']); // a1 never resurrected
+    expect(store.addresses!.find((r) => r.id === 'a2')).toMatchObject({ lat: 20.5, is_serviceable: true });
+    expect(store.addresses!.find((r) => r.id === 'a3')).toMatchObject({ is_serviceable: false, service_zone_id: null });
+  });
+
+  it('falls back to pageUpdates.length when a minimal RPC mock omits updated_count', async () => {
+    rpcOverride.omitCount = true;
+    store.addresses = [addr('a1', 20, 80, true, 'z1', 1), addr('a2', 20, 80, true, 'z1', 1)];
+    const summary = await reevaluateAllActiveAddresses();
+    expect(summary.updatedCount).toBe(2);
+  });
+
+  it('throws INTERNAL_ERROR when the bulk RPC fails', async () => {
+    rpcOverride.error = { message: 'boom' };
+    store.addresses = [addr('a1', 20, 80, true, 'z1', 1)];
+    await expect(reevaluateAllActiveAddresses()).rejects.toMatchObject({
+      status: 500,
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to persist address re-evaluation updates.',
+    });
   });
 
   it('chunks every .in() call at <= 100 UUIDs (250 addresses / 250 users -> 100/100/50)', async () => {
@@ -349,9 +439,11 @@ describe('reevaluateAllActiveAddresses', () => {
     expect(pageQueries.map((p) => p.gt)).toEqual([undefined, 'a2', 'a4']);
     expect(summary).toMatchObject({ totalEvaluated: 5, serviceableCount: 3, unserviceableCount: 2, updatedCount: 3, newlyUnserviceableAddressCount: 1 });
     expect(updates).toHaveLength(0);
-    expect(upserts.flatMap((u) => u.rows.map((r) => r.id)).sort()).toEqual(['a2', 'a3', 'a5']);
-    const a3 = upserts.flatMap((u) => u.rows).find((r) => r.id === 'a3')!;
-    expect(a3).toMatchObject({ is_serviceable: false, service_zone_id: null, distance_km: 4 });
+    expect(upserts).toHaveLength(0);
+    expect(rpcCalls.every((c) => c.name === RPC)).toBe(true);
+    expect(sentUpdates().map((r) => r.id).sort()).toEqual(['a2', 'a3', 'a5']);
+    const a3 = sentUpdates().find((r) => r.id === 'a3')!;
+    expect(a3).toEqual({ id: 'a3', is_serviceable: false, service_zone_id: null, distance_km: 4, expected_lat: 20, expected_lng: 80 });
     expect(store.addresses![2]!.distance_km).toBe(4);
     expect(store.addresses![5]!.is_deleted).toBe(true);
   });

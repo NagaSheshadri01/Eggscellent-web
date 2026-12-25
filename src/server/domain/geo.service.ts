@@ -3,7 +3,7 @@ import booleanPointInPolygon from '@turf/boolean-point-in-polygon';
 import distance from '@turf/distance';
 import { HttpError } from '@/server/http/errors';
 import { getAdminClient } from '@/server/supabase/adminClient';
-import type { TablesInsert } from '@/shared/types/database.types';
+import type { Json } from '@/shared/types/database.types';
 
 type Position = [number, number];
 type Ring = Position[];
@@ -187,8 +187,20 @@ async function findActiveSubscribersForAddresses(addressIds: readonly string[]):
   return [...active].sort();
 }
 
-const ADDRESS_UPSERT_COLUMNS =
-  'id, user_id, tag, recipient_name, flat_floor, building_street, landmark, pincode, lat, lng, distance_km, is_serviceable, service_zone_id, is_default, is_deleted, created_at, updated_at';
+/** Strictly non-PII columns: zero recipient/flat/street text is read or written back. */
+const ADDRESS_REEVAL_COLUMNS = 'id, lat, lng, distance_km, is_serviceable, service_zone_id';
+const MAX_DISTANCE_KM = 9999.99;
+
+export type AddressServiceabilityUpdate = {
+  id: string;
+  is_serviceable: boolean;
+  service_zone_id: string | null;
+  distance_km: number;
+  expected_lat: number;
+  expected_lng: number;
+};
+
+const boundKm = (km: number): number => (Number.isFinite(km) && km >= 0 ? Math.min(km, MAX_DISTANCE_KM) : 0);
 
 /** Re-evaluates every non-deleted address against active zones via keyset pagination (<= 500 rows/page). */
 export async function reevaluateAllActiveAddresses(options: { pageSize?: number } = {}): Promise<AddressReevaluationSummary> {
@@ -219,7 +231,7 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
     }
     let query = db
       .from('addresses')
-      .select(ADDRESS_UPSERT_COLUMNS)
+      .select(ADDRESS_REEVAL_COLUMNS)
       .eq('is_deleted', false)
       .order('id', { ascending: true })
       .limit(pageSize);
@@ -227,19 +239,18 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
     const { data: rows, error } = await query;
     if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to load addresses for re-evaluation.');
     const batch = rows ?? [];
-    const nowIso = new Date().toISOString();
-    const changedRows: TablesInsert<'addresses'>[] = [];
+    const pageUpdates: AddressServiceabilityUpdate[] = [];
 
     for (const row of batch) {
       totalEvaluated += 1;
       const result = evaluatePointAgainstZones(row.lat, row.lng, activeZones);
       const currentKm = Number(row.distance_km);
-      const safeKm = Number.isFinite(currentKm) && currentKm >= 0 ? currentKm : 0;
-      let next: { is_serviceable: boolean; service_zone_id: string | null; distance_km: number } | null = null;
+      const safeKm = boundKm(currentKm);
+      let next: Pick<AddressServiceabilityUpdate, 'is_serviceable' | 'service_zone_id' | 'distance_km'> | null = null;
       if (result.serviceable) {
         serviceableCount += 1;
         if (!row.is_serviceable || row.service_zone_id !== result.serviceZoneId || currentKm !== result.distanceKm) {
-          next = { is_serviceable: true, service_zone_id: result.serviceZoneId, distance_km: result.distanceKm };
+          next = { is_serviceable: true, service_zone_id: result.serviceZoneId, distance_km: boundKm(result.distanceKm) };
         }
       } else {
         unserviceableCount += 1;
@@ -248,13 +259,17 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
           if (row.is_serviceable) newlyUnserviceable.push(row.id);
         }
       }
-      if (next) changedRows.push({ ...row, ...next, updated_at: nowIso });
+      if (next) pageUpdates.push({ id: row.id, ...next, expected_lat: row.lat, expected_lng: row.lng });
     }
 
-    if (changedRows.length > 0) {
-      const { error: upsertError } = await db.from('addresses').upsert(changedRows, { onConflict: 'id' });
-      if (upsertError) throw new HttpError(500, 'INTERNAL_ERROR', 'Failed to persist address re-evaluation updates.');
-      updatedCount += changedRows.length;
+    if (pageUpdates.length > 0) {
+      // Pure UPDATE RPC (never INSERT): deleted DPDP rows cannot resurrect; moved pins are skipped via CAS.
+      const { data: rpcData, error: rpcError } = await db.rpc('rpc_bulk_update_address_serviceability', {
+        p_updates: pageUpdates satisfies Json,
+      });
+      if (rpcError) throw new HttpError(500, 'INTERNAL_ERROR', 'Failed to persist address re-evaluation updates.');
+      const reported = (rpcData as { updated_count?: unknown } | null)?.updated_count;
+      updatedCount += typeof reported === 'number' && Number.isFinite(reported) ? reported : pageUpdates.length;
     }
 
     if (batch.length < pageSize) break;

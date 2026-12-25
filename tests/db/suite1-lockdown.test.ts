@@ -9,11 +9,12 @@ import {
 } from "./helpers";
 
 const EXPECTED_TABLES = 30;
-const EXPECTED_RPCS = 30;
+const EXPECTED_RPCS = 31;
 const ATOMIC_REMEDIATION_RPCS = [
   "rpc_initiate_wallet_topup",
   "rpc_create_subscription",
   "rpc_admin_update_staff",
+  "rpc_bulk_update_address_serviceability",
 ] as const;
 const CLIENT_ROLES: TestRole[] = ["anon", "authenticated"];
 const TABLE_PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
@@ -125,7 +126,7 @@ describe("2. Privilege metadata gate", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("has 30 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
+  it("has 31 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     const res = await pool.query<{
@@ -161,7 +162,10 @@ describe("2. Privilege metadata gate", () => {
     }
   });
 
-  it("rpc_admin_update_staff (RPC #30) is SECURITY INVOKER, empty search_path, service_role-only EXECUTE", async () => {
+  it.each([
+    { proname: "rpc_admin_update_staff", n: 30 },
+    { proname: "rpc_bulk_update_address_serviceability", n: 31 },
+  ])("$proname (RPC #$n) is SECURITY INVOKER, empty search_path, service_role-only EXECUTE", async ({ proname }) => {
     const res = await pool.query<{
       prosecdef: boolean;
       proconfig: string[] | null;
@@ -177,7 +181,7 @@ describe("2. Privilege metadata gate", () => {
              has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_ok,
              has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_ok
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE n.nspname = 'public' AND p.proname = 'rpc_admin_update_staff'`);
+       WHERE n.nspname = 'public' AND p.proname = $1`, [proname]);
     expect(res.rows).toHaveLength(1);
     const row = res.rows[0];
     expect(row?.prosecdef).toBe(false);
@@ -221,7 +225,7 @@ describe("3. Live penetration tests", () => {
     );
   });
 
-  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 30 rpc_* functions", async (role) => {
+  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 31 rpc_* functions", async (role) => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     for (const fn of rpcs) {
@@ -373,5 +377,40 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
     expect(body).toBeTypeOf("object");
     expect(body).not.toBeNull();
     expect(Object.keys(body).length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("rpc_bulk_update_address_serviceability (RPC #31) is pure UPDATE: empty no-op, no DPDP resurrection, validated", async () => {
+    const svc = createServiceSupabaseClient();
+    const RPC = "rpc_bulk_update_address_serviceability";
+
+    // (a) Empty batch is a no-op.
+    const empty = await svc.rpc(RPC, { p_updates: [] });
+    expect(empty.error).toBeNull();
+    expect(empty.data).toEqual({ updated_count: 0 });
+
+    // (b) A deleted / non-existent address id updates nothing and inserts ZERO rows.
+    const ghostId = "eeeeeeee-eeee-4eee-beee-000000000031";
+    const countBefore = await pool.query<{ n: string }>(`SELECT count(*)::text AS n FROM public.addresses`);
+    const ghost = await svc.rpc(RPC, {
+      p_updates: [
+        { id: ghostId, is_serviceable: true, service_zone_id: null, distance_km: 1.5, expected_lat: 17.5, expected_lng: 78.5 },
+      ],
+    });
+    expect(ghost.error).toBeNull();
+    expect(ghost.data).toEqual({ updated_count: 0 });
+    const ghostRows = await pool.query(`SELECT 1 FROM public.addresses WHERE id = $1`, [ghostId]);
+    expect(ghostRows.rows).toHaveLength(0);
+    const countAfter = await pool.query<{ n: string }>(`SELECT count(*)::text AS n FROM public.addresses`);
+    expect(countAfter.rows[0]?.n).toBe(countBefore.rows[0]?.n);
+
+    // (c) Negative distance is rejected.
+    const bad = await svc.rpc(RPC, {
+      p_updates: [
+        { id: ghostId, is_serviceable: false, service_zone_id: null, distance_km: -1, expected_lat: 17.5, expected_lng: 78.5 },
+      ],
+    });
+    expect(bad.error?.code).toBe("P0001");
+    expect(bad.error?.message).toMatch(/^VALIDATION_ERROR/);
+    expect(bad.data).toBeNull();
   }, 30_000);
 });
