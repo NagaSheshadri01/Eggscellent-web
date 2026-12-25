@@ -1,0 +1,273 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Row = Record<string, any>;
+const store: Record<string, Row[]> = {};
+const inserts: Array<{ table: string; payload: Row }> = [];
+const rpc = vi.fn();
+
+function builder(table: string) {
+  const filters: Array<(r: Row) => boolean> = [];
+  const orders: Array<[string, boolean]> = [];
+  let mode: 'select' | 'insert' | 'update' = 'select';
+  let payload: Row = {};
+  let head = false;
+  let max = Infinity;
+  const run = () => {
+    if (mode === 'insert') {
+      const row = { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', created_at: '2026-01-01T00:00:00Z', ...payload };
+      (store[table] ??= []).push(row);
+      inserts.push({ table, payload });
+      return { data: row, error: null };
+    }
+    const rows = (store[table] ?? []).filter((r) => filters.every((f) => f(r)));
+    if (mode === 'update') {
+      for (const r of rows) Object.assign(r, payload);
+      return { data: rows[0] ?? null, error: null };
+    }
+    let out = rows.map((r) => ({ ...r }));
+    for (const [c, asc] of [...orders].reverse()) {
+      out = out.sort((a, b) => (a[c] < b[c] ? -1 : a[c] > b[c] ? 1 : 0) * (asc ? 1 : -1));
+    }
+    if (head) return { data: null, count: out.length, error: null };
+    return { data: out.slice(0, max), error: null };
+  };
+  const q: any = {
+    select: (_c?: string, o?: { head?: boolean }) => ((head = !!o?.head), q),
+    insert: (p: Row) => ((mode = 'insert'), (payload = p), q),
+    update: (p: Row) => ((mode = 'update'), (payload = p), q),
+    eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
+    is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
+    gt: (c: string, v: string) => (filters.push((r) => r[c] > v), q),
+    in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), q),
+    order: (c: string, o: { ascending: boolean }) => (orders.push([c, o.ascending]), q),
+    limit: (n: number) => ((max = n), q),
+    single: () => Promise.resolve(run()),
+    maybeSingle: () => {
+      const r = run() as { data: Row[] | Row | null; error: unknown };
+      return Promise.resolve({ data: Array.isArray(r.data) ? (r.data[0] ?? null) : r.data, error: r.error });
+    },
+    then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(run()).then(res, rej),
+  };
+  return q;
+}
+
+vi.mock('@/server/supabase/adminClient', () => ({
+  getAdminClient: () => ({ from: builder, rpc: (...a: unknown[]) => rpc(...a) }),
+}));
+const requireApiRole = vi.fn();
+vi.mock('@/server/auth/guards', () => ({ requireApiRole: (...a: unknown[]) => requireApiRole(...a) }));
+vi.mock('@/server/http/redact', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
+const writeAuditLog = vi.fn(async (..._a: unknown[]) => undefined);
+vi.mock('@/server/domain/export.service', () => ({ writeAuditLog: (...a: unknown[]) => writeAuditLog(...a) }));
+vi.mock('@opennextjs/cloudflare', () => ({
+  getCloudflareContext: async () => {
+    throw new Error('no cloudflare context');
+  },
+}));
+
+import { GET as listGET, POST as createPOST } from '@/app/api/admin/campaigns/route';
+import { PATCH as togglePATCH } from '@/app/api/admin/campaigns/[id]/route';
+import { POST as sendPOST } from '@/app/api/admin/campaigns/[id]/send/route';
+import {
+  listAutomationSchedules,
+  resolveMorningCutoffTargetDate,
+  runAutomationJob,
+  updateAutomationSchedule,
+} from '@/server/domain/admin-automation.service';
+import { HttpError } from '@/server/http/errors';
+
+const ORIGIN = 'https://eggscellent.test';
+process.env.APP_ORIGIN = ORIGIN;
+const ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const CAMP = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const MISSING = '99999999-9999-4999-8999-999999999999';
+const actor = { userId: ADMIN, role: 'SUPER_ADMIN' as const };
+let role = 'SUPER_ADMIN';
+const json = async (res: Response) => (await res.json()) as Record<string, any>;
+const req = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) =>
+  new Request(`${ORIGIN}${url}`, {
+    method,
+    headers: { 'content-type': 'application/json', origin: ORIGIN, ...headers },
+    ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+  });
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+const auditActions = () => writeAuditLog.mock.calls.map((c) => (c[0] as Row).action);
+const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const validCampaign = {
+  name: 'Promo',
+  channel: 'BOTH',
+  template_name: 'promo_v1',
+  message_body: 'Hello',
+  schedule_type: 'INSTANT',
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  inserts.length = 0;
+  role = 'SUPER_ADMIN';
+  requireApiRole.mockImplementation(async (_r: Request, allowed: string[]) => {
+    if (role === 'NONE') throw new HttpError(401, 'UNAUTHENTICATED', 'no');
+    if (!allowed.includes(role)) throw new HttpError(403, 'FORBIDDEN', 'nope');
+    return { sessionId: 's', userId: ADMIN, role, phone: '+919876543210', fullName: 'A' };
+  });
+  for (const k of Object.keys(store)) delete store[k];
+  store.notification_campaigns = [
+    { id: CAMP, name: 'C', channel: 'IN_APP', is_enabled: true, filter_json: {}, created_at: '2026-01-01' },
+    { id: uid(500), name: 'Off', channel: 'IN_APP', is_enabled: false, filter_json: {}, created_at: '2026-01-02' },
+  ];
+  store.users = [];
+  store.automation_schedules = [
+    { job_key: 'PG_EXPIRY', is_enabled: true, config_json: { timeout_minutes: 15 } },
+    { job_key: 'MORNING_CUTOFF', is_enabled: true, config_json: {} },
+    { job_key: 'POD_CLEANUP', is_enabled: true, config_json: { retention_days: 30 } },
+    { job_key: 'DB_HYGIENE_CLEANUP', is_enabled: true, config_json: { last_db_size_bytes: 400 * 1024 * 1024 } },
+  ];
+  store.notification_outbox = [];
+  rpc.mockResolvedValue({ data: { ok: true, in_app_inserted: 3, outbox_inserted: 2 }, error: null });
+});
+
+describe('GET/POST /api/admin/campaigns', () => {
+  it('lists campaigns', async () => {
+    const res = await listGET(req('GET', '/api/admin/campaigns'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect((await json(res)).campaigns).toHaveLength(2);
+  });
+
+  it('previews across >500 users with opt-in/anonymized filtering and no insert', async () => {
+    for (let i = 1; i <= 1100; i += 1) {
+      store.users!.push({
+        id: uid(i),
+        role: 'CUSTOMER',
+        is_active: true,
+        anonymized_at: null,
+        deletion_requested_at: null,
+        marketing_whatsapp_opt_in: i % 2 === 0,
+      });
+    }
+    store.users!.push({ id: uid(2000), role: 'CUSTOMER', is_active: true, anonymized_at: 'x', deletion_requested_at: null, marketing_whatsapp_opt_in: true });
+    const res = await createPOST(req('POST', '/api/admin/campaigns?preview=1', { channel: 'BOTH', filter_json: {} }));
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body.in_app_recipient_count).toBe(1100);
+    expect(body.whatsapp_recipient_count).toBe(550);
+    expect(body.per_message_cost_paise).toBe(88);
+    expect(body.estimated_whatsapp_cost_paise).toBe(550 * 88);
+    expect(inserts.filter((i) => i.table === 'notification_campaigns')).toHaveLength(0);
+  });
+
+  it('creates a campaign and audits', async () => {
+    const res = await createPOST(req('POST', '/api/admin/campaigns', validCampaign));
+    expect(res.status).toBe(201);
+    expect(auditActions()).toContain('NOTIFICATION_CAMPAIGN_CREATED');
+    expect(inserts.some((i) => i.table === 'notification_campaigns' && i.payload.created_by === ADMIN)).toBe(true);
+  });
+
+  it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'])('rejects %s with 403', async (r) => {
+    role = r;
+    expect((await createPOST(req('POST', '/api/admin/campaigns', validCampaign))).status).toBe(403);
+    expect((await listGET(req('GET', '/api/admin/campaigns'))).status).toBe(403);
+  });
+
+  it('rejects unauth, CSRF, oversize and unknown keys', async () => {
+    role = 'NONE';
+    expect((await listGET(req('GET', '/api/admin/campaigns'))).status).toBe(401);
+    role = 'SUPER_ADMIN';
+    expect((await createPOST(req('POST', '/api/admin/campaigns', validCampaign, { origin: 'https://evil.test' }))).status).toBe(403);
+    expect((await createPOST(req('POST', '/api/admin/campaigns', { ...validCampaign, message_body: 'x'.repeat(17000) }))).status).toBe(413);
+    expect((await createPOST(req('POST', '/api/admin/campaigns', { ...validCampaign, extra: 1 }))).status).toBe(400);
+  });
+});
+
+describe('PATCH /api/admin/campaigns/[id]', () => {
+  it('toggles and audits', async () => {
+    const res = await togglePATCH(req('PATCH', `/api/admin/campaigns/${CAMP}`, { is_enabled: false }), ctx(CAMP));
+    expect(res.status).toBe(200);
+    expect(store.notification_campaigns![0]!.is_enabled).toBe(false);
+    expect(auditActions()).toContain('NOTIFICATION_CAMPAIGN_UPDATED');
+  });
+  it('404 / 403 / CSRF / bad uuid', async () => {
+    expect((await togglePATCH(req('PATCH', `/api/admin/campaigns/${MISSING}`, { is_enabled: true }), ctx(MISSING))).status).toBe(404);
+    expect((await togglePATCH(req('PATCH', '/x', { is_enabled: true }), ctx('nope'))).status).toBe(400);
+    expect((await togglePATCH(req('PATCH', '/x', { is_enabled: true }, { origin: 'https://evil.test' }), ctx(CAMP))).status).toBe(403);
+    role = 'OPERATIONS_STAFF';
+    expect((await togglePATCH(req('PATCH', '/x', { is_enabled: true }), ctx(CAMP))).status).toBe(403);
+  });
+});
+
+describe('POST /api/admin/campaigns/[id]/send', () => {
+  it('invokes rpc_fanout_campaign and audits', async () => {
+    const res = await sendPOST(req('POST', `/api/admin/campaigns/${CAMP}/send`), ctx(CAMP));
+    expect(res.status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith('rpc_fanout_campaign', { p_campaign_id: CAMP, p_actor_user_id: ADMIN });
+    expect(auditActions()).toContain('NOTIFICATION_CAMPAIGN_SENT');
+  });
+  it('409 disabled, 404 missing, safe RPC error, 403, CSRF', async () => {
+    const off = uid(500);
+    const r1 = await sendPOST(req('POST', '/x'), ctx(off));
+    expect(r1.status).toBe(409);
+    expect((await json(r1)).error.code).toBe('CAMPAIGN_DISABLED');
+    expect((await sendPOST(req('POST', '/x'), ctx(MISSING))).status).toBe(404);
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'duplicate key value violates constraint "secret_table_pkey"' } });
+    const r2 = await sendPOST(req('POST', '/x'), ctx(CAMP));
+    expect(r2.status).toBe(500);
+    expect(JSON.stringify(await json(r2))).not.toContain('secret_table');
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'VALIDATION_ERROR: template_name is required' } });
+    expect((await sendPOST(req('POST', '/x'), ctx(CAMP))).status).toBe(400);
+    expect((await sendPOST(req('POST', '/x', undefined, { origin: 'https://evil.test' }), ctx(CAMP))).status).toBe(403);
+    role = 'OPERATIONS_STAFF';
+    expect((await sendPOST(req('POST', '/x'), ctx(CAMP))).status).toBe(403);
+  });
+});
+
+describe('automation service', () => {
+  it('lists jobs with dead-letter and DB size badges', async () => {
+    store.notification_outbox = Array.from({ length: 11 }, (_, i) => ({ id: String(i), status: 'FAILED' }));
+    const out = await listAutomationSchedules(new Date('2026-12-25T10:00:00Z'));
+    expect(out.jobs.map((j) => j.job_key)).toEqual(['DB_HYGIENE_CLEANUP', 'MORNING_CUTOFF', 'PG_EXPIRY', 'POD_CLEANUP']);
+    expect(out.badges.whatsapp_dead_letter_failed_count).toBe(11);
+    expect(out.badges.whatsapp_dead_letter_alert).toBe(true);
+    expect(out.badges.db_size_alert).toBe(true);
+    expect(out.morning_cutoff_window.default_target_date).toBe('2026-12-26');
+    expect(out.morning_cutoff_window.can_run_today).toBe(false);
+  });
+
+  it('updates schedules, enforces bounds, audits', async () => {
+    const { job } = await updateAutomationSchedule(actor, 'PG_EXPIRY', { config_json: { timeout_minutes: 30 }, is_enabled: false });
+    expect(job.is_enabled).toBe(false);
+    expect((job.config_json as Row).timeout_minutes).toBe(30);
+    expect(auditActions()).toContain('AUTOMATION_SCHEDULE_UPDATED');
+    await expect(updateAutomationSchedule(actor, 'PG_EXPIRY', { config_json: { timeout_minutes: 2 } })).rejects.toMatchObject({ status: 400 });
+    await expect(updateAutomationSchedule(actor, 'POD_CLEANUP', { config_json: { retention_days: -1 } })).rejects.toMatchObject({ status: 400 });
+    await expect(updateAutomationSchedule(actor, 'POD_CLEANUP', { config_json: { retention_days: 7.5 } })).rejects.toMatchObject({ status: 400 });
+    await expect(updateAutomationSchedule(actor, 'NOPE', { is_enabled: true })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('resolves morning cutoff target dates', () => {
+    // 2026-12-25 00:00 UTC = 05:30 IST ; 00:30 UTC = 06:00 IST
+    const early = new Date('2026-12-25T00:00:00Z');
+    const late = new Date('2026-12-25T00:30:00Z');
+    expect(resolveMorningCutoffTargetDate(undefined, early)).toBe('2026-12-26');
+    expect(resolveMorningCutoffTargetDate('2026-12-26', late)).toBe('2026-12-26');
+    expect(resolveMorningCutoffTargetDate('2026-12-25', early)).toBe('2026-12-25');
+    expect(() => resolveMorningCutoffTargetDate('2026-12-25', late)).toThrow(HttpError);
+    expect(() => resolveMorningCutoffTargetDate('2026-12-24', early)).toThrow(HttpError);
+    expect(() => resolveMorningCutoffTargetDate('2026-12-27', early)).toThrow(HttpError);
+  });
+
+  it('runs jobs through the private binding only', async () => {
+    const runJob = vi.fn(async (jobKey: string) => ({ ok: true as const, skipped: false as const, jobKey, executedAt: 'now' }));
+    const now = new Date('2026-12-25T10:00:00Z');
+    const out = await runAutomationJob(actor, 'MORNING_CUTOFF', {}, null, { cronBinding: { runJob }, now });
+    expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: '2026-12-26' });
+    expect(out.target_delivery_date).toBe('2026-12-26');
+    expect(auditActions()).toContain('AUTOMATION_JOB_TRIGGERED');
+    await runAutomationJob(actor, 'PG_EXPIRY', {}, null, { cronBinding: { runJob } });
+    expect(runJob).toHaveBeenLastCalledWith('PG_EXPIRY', undefined);
+    await expect(
+      runAutomationJob(actor, 'PG_EXPIRY', { target_delivery_date: '2026-12-26' }, null, { cronBinding: { runJob } }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(runAutomationJob(actor, 'PG_EXPIRY', {})).rejects.toMatchObject({ status: 503, code: 'CRON_BINDING_UNAVAILABLE' });
+    await expect(runAutomationJob(actor, 'NOPE', {}, null, { cronBinding: { runJob } })).rejects.toMatchObject({ status: 404 });
+  });
+});
