@@ -83,6 +83,8 @@ vi.mock('@/server/domain/admin-orders.service', () => ({
 import { GET as staffGET, POST as staffPOST } from '@/app/api/admin/staff/route';
 import { PATCH as staffPATCH } from '@/app/api/admin/staff/[id]/route';
 import { POST as revealPOST } from '@/app/api/admin/staff/[id]/reveal-pin/route';
+import { GET as deletionsGET } from '@/app/api/admin/deletions/route';
+import { POST as approvePOST } from '@/app/api/admin/deletions/[id]/approve/route';
 import { approveAccountDeletion, listPendingAccountDeletions } from '@/server/domain/admin-staff.service';
 import { decryptPin, encryptPin } from '@/server/auth/pinCrypto';
 import { hashPhoneRestriction } from '@/server/auth/otp.service';
@@ -333,6 +335,108 @@ describe('DPDP deletion service', () => {
     await expect(approveAccountDeletion(actor, CUST, input)).rejects.toMatchObject({ status: 409, code: 'NO_PENDING_DELETION_REQUEST' });
     await expect(approveAccountDeletion(actor, RIDER, input)).rejects.toMatchObject({ status: 400 });
     await expect(approveAccountDeletion(actor, MISSING, input)).rejects.toMatchObject({ status: 404 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/admin/deletions', () => {
+  it('returns the queue with blockers, banner, no PIN and no-store', async () => {
+    checkBlockers.mockResolvedValue({ can_request: false, blockers: [{ code: 'OPEN_ORDERS', count: 1, message: 'x' }] });
+    const res = await deletionsGET(req('GET', '/api/admin/deletions'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const body = await json(res);
+    expect(body.warning_banner).toContain('14 days');
+    expect(body.requests).toHaveLength(1);
+    expect(body.requests[0].id).toBe(CUST2);
+    expect(body.requests[0].can_approve).toBe(false);
+    expect(body.requests[0].blockers).toHaveLength(1);
+    expect(JSON.stringify(body)).not.toContain('pin_encrypted');
+  });
+
+  it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'])('rejects %s with 403', async (r) => {
+    role = r;
+    expect((await deletionsGET(req('GET', '/api/admin/deletions'))).status).toBe(403);
+  });
+
+  it('rejects unauthenticated with 401', async () => {
+    role = 'NONE';
+    expect((await deletionsGET(req('GET', '/api/admin/deletions'))).status).toBe(401);
+  });
+});
+
+describe('POST /api/admin/deletions/[id]/approve', () => {
+  const url = (id: string) => `/api/admin/deletions/${id}/approve`;
+  const ok = { confirm_no_recent_pg_refund_or_debit: true };
+
+  it('approves a cod_blocked customer with salted hash and no raw phone in audit', async () => {
+    const res = await approvePOST(req('POST', url(CUST2), ok, { 'x-forwarded-for': '1.2.3.4' }), ctx(CUST2));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const args = rpc.mock.calls[0]![1] as Row;
+    expect(args.p_phone_restriction_hash).toBe(await hashPhoneRestriction('+919000000004'));
+    expect(args.p_actor_user_id).toBe(ADMIN);
+    expect(auditActions()).toContain('ACCOUNT_DELETION_APPROVED');
+    expect(JSON.stringify(writeAuditLog.mock.calls)).not.toContain('9000000004');
+  });
+
+  it('omits the hash when cod_blocked is false', async () => {
+    store.users!.find((u) => u.id === CUST)!.deletion_requested_at = '2026-12-02T00:00:00Z';
+    const res = await approvePOST(req('POST', url(CUST), ok), ctx(CUST));
+    expect(res.status).toBe(200);
+    expect(rpc.mock.calls[0]![1]).not.toHaveProperty('p_phone_restriction_hash');
+  });
+
+  it.each([
+    ['false', { confirm_no_recent_pg_refund_or_debit: false }],
+    ['missing', {}],
+    ['unknown key', { ...ok, extra: 1 }],
+  ])('rejects %s confirmation with 400', async (_n, body) => {
+    const res = await approvePOST(req('POST', url(CUST2), body), ctx(CUST2));
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects >2 KB body with 413', async () => {
+    const res = await approvePOST(req('POST', url(CUST2), { ...ok, pad: 'x'.repeat(3000) }), ctx(CUST2));
+    expect(res.status).toBe(413);
+    expect((await json(res)).error.code).toBe('PAYLOAD_TOO_LARGE');
+  });
+
+  it('rejects invalid uuid with 400', async () => {
+    expect((await approvePOST(req('POST', url('bad'), ok), ctx('bad'))).status).toBe(400);
+  });
+
+  it('returns 404 for missing and already-anonymized users', async () => {
+    expect((await approvePOST(req('POST', url(MISSING), ok), ctx(MISSING))).status).toBe(404);
+    store.users!.find((u) => u.id === CUST2)!.anonymized_at = '2026-12-10T00:00:00Z';
+    expect((await approvePOST(req('POST', url(CUST2), ok), ctx(CUST2))).status).toBe(404);
+  });
+
+  it('returns 409 when no deletion request is pending', async () => {
+    const res = await approvePOST(req('POST', url(CUST), ok), ctx(CUST));
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('NO_PENDING_DELETION_REQUEST');
+  });
+
+  it('maps RPC BLOCKED_* to 409 without SQL leak', async () => {
+    rpc.mockResolvedValue({ data: null, error: { message: 'BLOCKED_NONZERO_WALLET: balance 500 in public.wallets' } });
+    const res = await approvePOST(req('POST', url(CUST2), ok), ctx(CUST2));
+    expect(res.status).toBe(409);
+    const body = await json(res);
+    expect(body.error.code).toBe('BLOCKED_NONZERO_WALLET');
+    expect(JSON.stringify(body)).not.toContain('public.wallets');
+  });
+
+  it('rejects CSRF, wrong roles and unauthenticated', async () => {
+    expect((await approvePOST(req('POST', url(CUST2), ok, { origin: 'https://evil.test' }), ctx(CUST2))).status).toBe(403);
+    for (const r of ['OPERATIONS_STAFF', 'CUSTOMER']) {
+      role = r;
+      expect((await approvePOST(req('POST', url(CUST2), ok), ctx(CUST2))).status).toBe(403);
+    }
+    role = 'NONE';
+    expect((await approvePOST(req('POST', url(CUST2), ok), ctx(CUST2))).status).toBe(401);
     expect(rpc).not.toHaveBeenCalled();
   });
 });

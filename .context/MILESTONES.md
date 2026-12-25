@@ -27,7 +27,7 @@
   - Create `SUPER_ADMIN`-only routes under `/api/admin/zones`, `/api/admin/zones/[id]`, `/api/admin/slots`, `/api/admin/slots/[id]`, `/api/admin/fees`, `/api/admin/cms`, and `/api/admin/legal-profiles` (split into M5.3a/M5.3b if needed).
   - Add unit tests in `tests/unit/admin-settings-api.test.ts`.
 
-- [ ] **M5.4 — Admin Staff/Rider CRUD, Audited PIN Reveal, Customer `cod_blocked` & DPDP Deletion Approval APIs**
+- [x] **M5.4 — Admin Staff/Rider CRUD, Audited PIN Reveal, Customer `cod_blocked` & DPDP Deletion Approval APIs**
   - Create `src/server/domain/admin-staff.service.ts` (`import 'server-only'`) enforcing `SUPER_ADMIN`-only access: Staff/Rider CRUD with AAD-bound AES-256-GCM PIN encryption, bulk list strictly omitting `pin_*`, dedicated audited PIN reveal (`STAFF_PIN_REVEALED`, `Cache-Control: no-store`), 0s revocation of `user_sessions` + `pin_gate_challenges` on PIN/role/deactivation edits, self-lockout & sole-`SUPER_ADMIN` guards, customer `cod_blocked` toggle, and DPDP Deletion Approval Queue invoking `rpc_approve_account_deletion` with salted HMAC `phone_restriction_hashes` when `cod_blocked = true` (PRD-010, PRD-011, PRD-050, PRD-110, PRD-158, PRD-167 #22).
   - Create `/api/admin/staff`, `/api/admin/staff/[id]`, `/api/admin/staff/[id]/reveal-pin`, `/api/admin/deletions`, and `/api/admin/deletions/[id]/approve`.
   - Add unit tests in `tests/unit/admin-staff-deletions-api.test.ts`.
