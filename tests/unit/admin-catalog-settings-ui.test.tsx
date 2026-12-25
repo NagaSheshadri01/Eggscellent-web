@@ -49,7 +49,13 @@ import {
   LegalProfilesSection,
   ServiceZonesSection,
   ZoneReevaluationBanner,
+  mergeUpdatedCmsSetting,
+  mergeUpdatedFeeConfig,
+  mergeUpdatedSlot,
+  mergeUpdatedZone,
+  prependLegalProfile,
 } from '@/components/admin/AdminSettingsClient';
+import type { CmsSettingRow, FeeConfigRow, LegalProfileRow, SlotRow, ZoneRow } from '@/components/admin/AdminSettingsClient';
 import { buildClosedPolygonFromVertices } from '@/components/map/ServiceZoneEditorMap';
 
 const variant = (over: Record<string, unknown>): CatalogVariant =>
@@ -444,5 +450,101 @@ describe('LegalProfilesSection', () => {
     expect(tableHtml).not.toMatch(/Edit|Delete|<button/);
     expect(html).toContain('Append New Legal Profile');
     expect(html).toContain('Legal 1');
+  });
+
+  it('renders no client-controlled effective_from input and notes the server timestamp', () => {
+    const html = renderToStaticMarkup(<LegalProfilesSection profiles={[profile(1)]} activeProfileId={1} />);
+    const form = html.slice(html.indexOf('Append New Legal Profile'));
+    expect(form).not.toContain('datetime-local');
+    expect(form).not.toContain('effective_from (optional)');
+    expect(form).not.toMatch(/<input[^>]*effective_from/);
+    expect(form).toContain('takes effect immediately');
+    expect(form).toContain('server timestamp');
+  });
+});
+
+describe('AdminSettingsClient live-state merge helpers (tab switches never revert to SSR props)', () => {
+  const zone = (id: string, name: string) => ({ id, name, is_active: true, hub_lat: 17.5, hub_lng: 78.5, polygon_geojson: {} }) as unknown as ZoneRow;
+  const slot = (id: string, sort_order: number, name = id) => ({ id, name, sort_order }) as unknown as SlotRow;
+  const fee = (applies_to: 'SUBSCRIPTION' | 'ONE_TIME', mov: number): FeeConfigRow => ({
+    ...(feeRow(applies_to, [{ min_km: 0, max_km: null, fee_paise: 2000 }]) as FeeConfigRow),
+    mov_free_above_paise: mov,
+  });
+  const setting = (key: string, value_json: unknown) => ({ key, value_json }) as unknown as CmsSettingRow;
+  const lp = (id: number, effective_from: string) => ({ id, effective_from, legal_name: `L${id}` }) as unknown as LegalProfileRow;
+
+  /** Simulates the shell: live state starts from SSR props, sections remount (re-seed) from live state per tab. */
+  function simulateTabs<T>(ssr: T[], ...saves: Array<(prev: T[]) => T[]>) {
+    let live = ssr;
+    for (const save of saves) live = save(live); // save on a tab -> onXChange(next) -> parent setState
+    const remountSeed = live; // switch away and back: section re-seeds from parent live state
+    return { live: remountSeed, ssr };
+  }
+
+  it('mergeUpdatedZone replaces edits in place and appends creates without mutating SSR props', () => {
+    const ssr = [zone('z1', 'Alwal'), zone('z2', 'Kompally')];
+    const { live } = simulateTabs(
+      ssr,
+      (p) => mergeUpdatedZone(p, zone('z1', 'Alwal Renamed')),
+      (p) => mergeUpdatedZone(p, zone('z3', 'Bowenpally')),
+    );
+    expect(live.map((z) => z.name)).toEqual(['Alwal Renamed', 'Kompally', 'Bowenpally']);
+    expect(ssr.map((z) => z.name)).toEqual(['Alwal', 'Kompally']);
+  });
+
+  it('mergeUpdatedSlot keeps slots ordered by sort_order after edits and creates', () => {
+    const ssr = [slot('s1', 0), slot('s2', 1)];
+    const { live } = simulateTabs(
+      ssr,
+      (p) => mergeUpdatedSlot(p, slot('s1', 5, 'Morning edited')),
+      (p) => mergeUpdatedSlot(p, slot('s3', 2)),
+    );
+    expect(live.map((s) => s.id)).toEqual(['s2', 's3', 's1']);
+    expect(live.find((s) => s.id === 's1')?.name).toBe('Morning edited');
+    expect(ssr.map((s) => s.id)).toEqual(['s1', 's2']);
+  });
+
+  it('mergeUpdatedFeeConfig upserts by applies_to and the re-seeded FeeConfigsSection shows saved values', () => {
+    const ssr = [fee('SUBSCRIPTION', 30000)];
+    const { live } = simulateTabs(
+      ssr,
+      (p) => mergeUpdatedFeeConfig(p, fee('SUBSCRIPTION', 45000)),
+      (p) => mergeUpdatedFeeConfig(p, fee('ONE_TIME', 20000)),
+    );
+    expect(live).toHaveLength(2);
+    expect(live.find((c) => c.applies_to === 'SUBSCRIPTION')?.mov_free_above_paise).toBe(45000);
+    expect(live.find((c) => c.applies_to === 'ONE_TIME')?.mov_free_above_paise).toBe(20000);
+    expect(ssr[0]?.mov_free_above_paise).toBe(30000);
+    const html = renderToStaticMarkup(<FeeConfigsSection feeConfigs={live} />);
+    const sub = html.slice(html.indexOf('data-scope="SUBSCRIPTION"'), html.indexOf('data-scope="ONE_TIME"'));
+    expect(sub).toContain('value="450.00"');
+    expect(sub).not.toContain('value="300.00"');
+    expect(html.slice(html.indexOf('data-scope="ONE_TIME"'))).toContain('value="200.00"');
+  });
+
+  it('mergeUpdatedCmsSetting upserts by key and the re-seeded CmsPoliciesSection shows saved values', () => {
+    const ssr = [setting('cms_banners', { announcement_bar: 'Old', hero_headline: 'H', hero_subheadline: 'S', doorstep_rejection_notice: 'N' })];
+    const { live } = simulateTabs(
+      ssr,
+      (p) => mergeUpdatedCmsSetting(p, setting('cms_banners', { announcement_bar: 'Fresh banner', hero_headline: 'H', hero_subheadline: 'S', doorstep_rejection_notice: 'N' })),
+      (p) => mergeUpdatedCmsSetting(p, setting('cod_limits', { max_cod_order_paise: 200000, max_open_cod_orders: 2, cod_cooldown_seconds: 60 })),
+    );
+    expect(live.map((s) => s.key)).toEqual(['cms_banners', 'cod_limits']);
+    const html = renderToStaticMarkup(<CmsPoliciesSection cmsSettings={live} />);
+    expect(html).toContain('value="Fresh banner"');
+    expect(html).not.toContain('value="Old"');
+    expect(html).toContain('value="2000.00"');
+  });
+
+  it('prependLegalProfile puts the newly appended (server NOW) profile first and the re-seeded section marks it Active', () => {
+    const ssr = [lp(2, '2026-02-01T00:00:00.000Z'), lp(1, '2026-01-01T00:00:00.000Z')];
+    const created = lp(3, '2026-12-25T10:00:00.000Z');
+    const { live } = simulateTabs(ssr, (p) => prependLegalProfile(p, created), (p) => prependLegalProfile(p, created));
+    expect(live.map((p) => p.id)).toEqual([3, 2, 1]);
+    expect(ssr.map((p) => p.id)).toEqual([2, 1]);
+    const html = renderToStaticMarkup(<LegalProfilesSection profiles={live} activeProfileId={created.id} />);
+    const row3 = html.slice(html.indexOf('data-profile-id="3"'), html.indexOf('data-profile-id="2"'));
+    expect(row3).toContain('Active');
+    expect(html.match(/>Active</g)).toHaveLength(1);
   });
 });

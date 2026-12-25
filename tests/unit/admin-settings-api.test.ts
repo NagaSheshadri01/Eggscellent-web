@@ -325,6 +325,17 @@ describe('legal profile service', () => {
     expect(listed.active_profile_id).not.toBe(2);
     expect(listed.active_profile_id).toBeTruthy();
   });
+
+  it('always stamps a server-generated effective_from, ignoring any smuggled value', async () => {
+    const before = Date.now();
+    const smuggled = { ...input, effective_from: '2999-01-01T00:00:00Z' } as typeof input;
+    const { profile } = await createStoreLegalProfile(actor, smuggled);
+    const stamped = Date.parse(profile.effective_from);
+    expect(profile.effective_from).toBe(new Date(stamped).toISOString());
+    expect(stamped).toBeGreaterThanOrEqual(before);
+    expect(stamped).toBeLessThanOrEqual(Date.now());
+    expect(store.store_legal_profiles?.[0]?.effective_from).toBe(profile.effective_from);
+  });
 });
 
 const feeBase = { applies_to: 'SUBSCRIPTION', mov_free_above_paise: 30000, grace_buffer_km: 1 };
@@ -455,6 +466,25 @@ describe('legal-profiles API', () => {
     expect(writes.every((w) => w.table === 'store_legal_profiles' && w.mode === 'insert')).toBe(true);
     expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'STORE_LEGAL_PROFILE_CREATED' }));
     expect(revalidatePath).toHaveBeenCalled();
+  });
+
+  it('POST rejects client-supplied effective_from (400 VALIDATION_ERROR) and stamps server time otherwise', async () => {
+    for (const effective_from of ['2999-01-01T00:00:00Z', '2000-01-01T00:00:00Z']) {
+      const bad = await lpPOST(req('POST', '/api/admin/legal-profiles', { ...lp, effective_from }));
+      expect(bad.status).toBe(400);
+      expect((await json(bad)).error.code).toBe('VALIDATION_ERROR');
+    }
+    expect(writes).toHaveLength(0);
+
+    const before = Date.now();
+    const res = await lpPOST(req('POST', '/api/admin/legal-profiles', lp));
+    expect(res.status).toBe(201);
+    const { profile } = await json(res);
+    const stamped = Date.parse(profile.effective_from);
+    expect(profile.effective_from).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(stamped).toBeGreaterThanOrEqual(before);
+    expect(stamped).toBeLessThanOrEqual(Date.now());
+    expect(store.store_legal_profiles?.[0]?.effective_from).toBe(profile.effective_from);
   });
 
   it('POST rejects bad FSSAI, GSTIN/state mismatch, >4KB, CSRF', async () => {

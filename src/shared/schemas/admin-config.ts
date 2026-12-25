@@ -396,7 +396,10 @@ export const updateCmsSettingSchema = z.discriminatedUnion("key", [
 
 export const GSTIN_REGEX = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 
-/** Append-only insert into `store_legal_profiles` (id/created_by are server-assigned). */
+/**
+ * Append-only insert into `store_legal_profiles` (id/created_by/effective_from are server-assigned).
+ * `effective_from` is never client-controlled: `.strict()` rejects it and the server stamps NOW().
+ */
 export const createStoreLegalProfileSchema = z
   .strictObject({
     legal_name: shortText(200),
@@ -405,7 +408,6 @@ export const createStoreLegalProfileSchema = z
     fssai_number: z.string().trim().regex(/^\d{14}$/, "FSSAI must be 14 digits"),
     address_text: shortText(500),
     state_code: z.string().trim().regex(/^\d{2}$/, "State code must be 2 digits"),
-    effective_from: z.iso.datetime({ offset: true }).optional(),
   })
   .refine((v) => v.gstin.slice(0, 2) === v.state_code, { path: ["state_code"], message: "state_code must match GSTIN prefix" });
 

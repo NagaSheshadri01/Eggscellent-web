@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type {
   listAdminCmsSettings,
   listAdminDeliverySlots,
@@ -32,7 +32,47 @@ const field = 'mt-1 w-full rounded-md border border-line bg-white px-2 py-2 text
 const card = 'rounded-md border border-line bg-white p-4';
 const label = 'flex flex-col text-xs font-bold';
 
-type ApiResult<T> = { ok: true; data: T } | { ok: false; code: string; message: string };
+/* ───────────── Pure state-merge helpers (live state survives tab switches) ───────────── */
+
+export function mergeUpdatedZone(zones: readonly ZoneRow[], saved: ZoneRow): ZoneRow[] {
+  return zones.some((z) => z.id === saved.id) ? zones.map((z) => (z.id === saved.id ? saved : z)) : [...zones, saved];
+}
+
+export function mergeUpdatedSlot(slots: readonly SlotRow[], saved: SlotRow): SlotRow[] {
+  const merged = slots.some((s) => s.id === saved.id) ? slots.map((s) => (s.id === saved.id ? saved : s)) : [...slots, saved];
+  return merged.sort((a, b) => a.sort_order - b.sort_order);
+}
+
+export function mergeUpdatedFeeConfig(configs: readonly FeeConfigRow[], saved: FeeConfigRow): FeeConfigRow[] {
+  return configs.some((c) => c.applies_to === saved.applies_to)
+    ? configs.map((c) => (c.applies_to === saved.applies_to ? saved : c))
+    : [...configs, saved];
+}
+
+export function mergeUpdatedCmsSetting(settings: readonly CmsSettingRow[], saved: CmsSettingRow): CmsSettingRow[] {
+  return settings.some((s) => s.key === saved.key) ? settings.map((s) => (s.key === saved.key ? saved : s)) : [...settings, saved];
+}
+
+export function prependLegalProfile(profiles: readonly LegalProfileRow[], created: LegalProfileRow): LegalProfileRow[] {
+  return [created, ...profiles.filter((p) => p.id !== created.id)].sort(
+    (a, b) => b.effective_from.localeCompare(a.effective_from) || b.id - a.id,
+  );
+}
+
+/** Local list seeded from props; every update also notifies the (optional) parent so a remount sees it. */
+function useLiveList<T>(initial: T[], onChange?: (next: T[]) => void) {
+  const [list, setList] = useState(initial);
+  const latest = useRef(initial);
+  const apply = (fn: (prev: T[]) => T[]) => {
+    const next = fn(latest.current);
+    latest.current = next;
+    setList(next);
+    onChange?.(next);
+  };
+  return [list, apply] as const;
+}
+
+type ApiResult<T> ={ ok: true; data: T } | { ok: false; code: string; message: string };
 
 async function sendJson<T>(url: string, method: 'POST' | 'PATCH' | 'PUT', body: unknown): Promise<ApiResult<T>> {
   try {
@@ -103,8 +143,14 @@ function parsePolygonText(text: string): ServiceZonePolygon | null {
   }
 }
 
-export function ServiceZonesSection({ zones: initialZones }: { zones: ZoneRow[] }) {
-  const [zones, setZones] = useState(initialZones);
+export function ServiceZonesSection({
+  zones: initialZones,
+  onZonesChange,
+}: {
+  zones: ZoneRow[];
+  onZonesChange?: (next: ZoneRow[]) => void;
+}) {
+  const [zones, applyZones] = useLiveList(initialZones, onZonesChange);
   const [form, setForm] = useState<ZoneForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -144,7 +190,7 @@ export function ServiceZonesSection({ zones: initialZones }: { zones: ZoneRow[] 
     setBusy(false);
     if (!res.ok) return setError(res.message);
     const saved = res.data.zone;
-    setZones((prev) => (prev.some((z) => z.id === saved.id) ? prev.map((z) => (z.id === saved.id ? saved : z)) : [...prev, saved]));
+    applyZones((prev) => mergeUpdatedZone(prev, saved));
     setReevaluation(res.data.reevaluation);
     setForm(null);
   }
@@ -261,8 +307,14 @@ const emptySlot: SlotForm = {
 
 const hhmm = (t: string) => t.slice(0, 5);
 
-export function DeliverySlotsSection({ slots: initialSlots }: { slots: SlotRow[] }) {
-  const [slots, setSlots] = useState(initialSlots);
+export function DeliverySlotsSection({
+  slots: initialSlots,
+  onSlotsChange,
+}: {
+  slots: SlotRow[];
+  onSlotsChange?: (next: SlotRow[]) => void;
+}) {
+  const [slots, applySlots] = useLiveList(initialSlots, onSlotsChange);
   const [form, setForm] = useState<SlotForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -323,11 +375,7 @@ export function DeliverySlotsSection({ slots: initialSlots }: { slots: SlotRow[]
       );
     }
     const saved = res.data.slot;
-    setSlots((prev) =>
-      (prev.some((s) => s.id === saved.id) ? prev.map((s) => (s.id === saved.id ? saved : s)) : [...prev, saved]).sort(
-        (a, b) => a.sort_order - b.sort_order,
-      ),
-    );
+    applySlots((prev) => mergeUpdatedSlot(prev, saved));
     setForm(null);
   }
 
@@ -519,7 +567,15 @@ export function parseSlabRows(rows: SlabRow[]): { slabs: DeliveryFeeSlab[] } | {
   return { slabs };
 }
 
-function FeeConfigCard({ scope, config }: { scope: 'SUBSCRIPTION' | 'ONE_TIME'; config: FeeConfigRow | undefined }) {
+function FeeConfigCard({
+  scope,
+  config,
+  onSaved,
+}: {
+  scope: 'SUBSCRIPTION' | 'ONE_TIME';
+  config: FeeConfigRow | undefined;
+  onSaved?: (saved: FeeConfigRow) => void;
+}) {
   const [form, setForm] = useState<FeeForm>(() => ({
     mov: config ? paiseToRupeesString(config.mov_free_above_paise) : '',
     grace: config ? String(config.grace_buffer_km) : '0',
@@ -565,7 +621,9 @@ function FeeConfigCard({ scope, config }: { scope: 'SUBSCRIPTION' | 'ONE_TIME'; 
       per_km_fee_paise: perKm,
     });
     setBusy(false);
-    setMsg(res.ok ? { ok: true, text: 'Saved.' } : { ok: false, text: res.message });
+    if (!res.ok) return setMsg({ ok: false, text: res.message });
+    onSaved?.(res.data.fee_config);
+    setMsg({ ok: true, text: 'Saved.' });
   }
 
   return (
@@ -650,12 +708,20 @@ function FeeConfigCard({ scope, config }: { scope: 'SUBSCRIPTION' | 'ONE_TIME'; 
   );
 }
 
-export function FeeConfigsSection({ feeConfigs }: { feeConfigs: FeeConfigRow[] }) {
+export function FeeConfigsSection({
+  feeConfigs: initialFeeConfigs,
+  onFeeConfigsChange,
+}: {
+  feeConfigs: FeeConfigRow[];
+  onFeeConfigsChange?: (next: FeeConfigRow[]) => void;
+}) {
+  const [feeConfigs, applyFeeConfigs] = useLiveList(initialFeeConfigs, onFeeConfigsChange);
+  const onSaved = (saved: FeeConfigRow) => applyFeeConfigs((prev) => mergeUpdatedFeeConfig(prev, saved));
   return (
     <section className="space-y-3" aria-label="Delivery fees">
       <h2 className="font-display text-lg font-extrabold">Delivery Fees</h2>
-      <FeeConfigCard scope="SUBSCRIPTION" config={feeConfigs.find((c) => c.applies_to === 'SUBSCRIPTION')} />
-      <FeeConfigCard scope="ONE_TIME" config={feeConfigs.find((c) => c.applies_to === 'ONE_TIME')} />
+      <FeeConfigCard scope="SUBSCRIPTION" config={feeConfigs.find((c) => c.applies_to === 'SUBSCRIPTION')} onSaved={onSaved} />
+      <FeeConfigCard scope="ONE_TIME" config={feeConfigs.find((c) => c.applies_to === 'ONE_TIME')} onSaved={onSaved} />
     </section>
   );
 }
@@ -727,12 +793,14 @@ function SettingCard({
   fields,
   initial,
   toValue,
+  onSaved,
 }: {
   settingKey: string;
   title: string;
   fields: FieldDef[];
   initial: Record<string, string>;
   toValue: ToValue;
+  onSaved?: (saved: CmsSettingRow) => void;
 }) {
   const [values, setValues] = useState(initial);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -743,9 +811,11 @@ function SettingCard({
     if ('error' in built) return setMsg({ ok: false, text: built.error });
     setBusy(true);
     setMsg(null);
-    const res = await sendJson('/api/admin/cms', 'PUT', { key: settingKey, value_json: built.value });
+    const res = await sendJson<{ setting: CmsSettingRow }>('/api/admin/cms', 'PUT', { key: settingKey, value_json: built.value });
     setBusy(false);
-    setMsg(res.ok ? { ok: true, text: 'Saved.' } : { ok: false, text: res.message });
+    if (!res.ok) return setMsg({ ok: false, text: res.message });
+    onSaved?.(res.data.setting);
+    setMsg({ ok: true, text: 'Saved.' });
   }
 
   return (
@@ -785,7 +855,7 @@ function SettingCard({
 
 type PolicyDraft = { title: string; version: string; effective_date: string; markdown: string };
 
-function PolicyEditor({ settings }: { settings: CmsSettingRow[] }) {
+function PolicyEditor({ settings, onSaved }: { settings: CmsSettingRow[]; onSaved?: (saved: CmsSettingRow) => void }) {
   const [slug, setSlug] = useState<PolicySlug>('privacy');
   const [drafts, setDrafts] = useState<Record<string, PolicyDraft>>(() =>
     Object.fromEntries(
@@ -807,12 +877,14 @@ function PolicyEditor({ settings }: { settings: CmsSettingRow[] }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.effective_date)) return setMsg({ ok: false, text: 'Effective date must be YYYY-MM-DD.' });
     setBusy(true);
     setMsg(null);
-    const res = await sendJson('/api/admin/cms', 'PUT', {
+    const res = await sendJson<{ setting: CmsSettingRow }>('/api/admin/cms', 'PUT', {
       key: `policy:${slug}`,
       value_json: { slug, title: draft.title.trim(), version: draft.version.trim(), effective_date: draft.effective_date, markdown: draft.markdown },
     });
     setBusy(false);
-    setMsg(res.ok ? { ok: true, text: 'Policy saved.' } : { ok: false, text: res.message });
+    if (!res.ok) return setMsg({ ok: false, text: res.message });
+    onSaved?.(res.data.setting);
+    setMsg({ ok: true, text: 'Policy saved.' });
   }
 
   return (
@@ -868,7 +940,15 @@ function PolicyEditor({ settings }: { settings: CmsSettingRow[] }) {
   );
 }
 
-export function CmsPoliciesSection({ cmsSettings }: { cmsSettings: CmsSettingRow[] }) {
+export function CmsPoliciesSection({
+  cmsSettings: initialCmsSettings,
+  onCmsSettingsChange,
+}: {
+  cmsSettings: CmsSettingRow[];
+  onCmsSettingsChange?: (next: CmsSettingRow[]) => void;
+}) {
+  const [cmsSettings, applyCmsSettings] = useLiveList(initialCmsSettings, onCmsSettingsChange);
+  const onSaved = (saved: CmsSettingRow) => applyCmsSettings((prev) => mergeUpdatedCmsSetting(prev, saved));
   const wallet = valueOf(cmsSettings, 'wallet_caps');
   const cod = valueOf(cmsSettings, 'cod_limits');
   const care = valueOf(cmsSettings, 'consumer_care_profile');
@@ -888,6 +968,7 @@ export function CmsPoliciesSection({ cmsSettings }: { cmsSettings: CmsSettingRow
           type1_low_balance_warning_paise: inrStr(wallet, 'type1_low_balance_warning_paise'),
         }}
         toValue={walletToValue}
+        onSaved={onSaved}
       />
       <SettingCard
         settingKey="cod_limits"
@@ -903,6 +984,7 @@ export function CmsPoliciesSection({ cmsSettings }: { cmsSettings: CmsSettingRow
           cod_cooldown_seconds: numStr(cod, 'cod_cooldown_seconds'),
         }}
         toValue={codToValue}
+        onSaved={onSaved}
       />
       <SettingCard
         settingKey="consumer_care_profile"
@@ -910,6 +992,7 @@ export function CmsPoliciesSection({ cmsSettings }: { cmsSettings: CmsSettingRow
         fields={CARE_FIELDS}
         initial={Object.fromEntries(CARE_FIELDS.map((f) => [f.name, strOf(care, f.name)]))}
         toValue={textToValue(CARE_FIELDS.map((f) => f.name))}
+        onSaved={onSaved}
       />
       <SettingCard
         settingKey="cms_banners"
@@ -917,8 +1000,9 @@ export function CmsPoliciesSection({ cmsSettings }: { cmsSettings: CmsSettingRow
         fields={BANNER_FIELDS}
         initial={Object.fromEntries(BANNER_FIELDS.map((f) => [f.name, strOf(banners, f.name)]))}
         toValue={textToValue(BANNER_FIELDS.map((f) => f.name))}
+        onSaved={onSaved}
       />
-      <PolicyEditor settings={cmsSettings} />
+      <PolicyEditor settings={cmsSettings} onSaved={onSaved} />
     </section>
   );
 }
@@ -932,25 +1016,26 @@ type ProfileForm = {
   fssai_number: string;
   address_text: string;
   state_code: string;
-  effective_from: string;
 };
-const emptyProfile: ProfileForm = { legal_name: '', trade_name: '', gstin: '', fssai_number: '', address_text: '', state_code: '36', effective_from: '' };
+const emptyProfile: ProfileForm = { legal_name: '', trade_name: '', gstin: '', fssai_number: '', address_text: '', state_code: '36' };
 
 export function LegalProfilesSection({
   profiles: initialProfiles,
   activeProfileId,
+  onLegalProfileCreated,
 }: {
   profiles: LegalProfileRow[];
   activeProfileId: number | null;
+  onLegalProfileCreated?: (created: LegalProfileRow) => void;
 }) {
-  const [profiles, setProfiles] = useState(initialProfiles);
+  const [profiles, applyProfiles] = useLiveList(initialProfiles);
   const [activeId, setActiveId] = useState(activeProfileId);
   const [form, setForm] = useState<ProfileForm>(emptyProfile);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function save() {
-    const payload: Record<string, string> = {
+    const payload: ProfileForm = {
       legal_name: form.legal_name.trim(),
       trade_name: form.trade_name.trim(),
       gstin: form.gstin.trim().toUpperCase(),
@@ -958,25 +1043,22 @@ export function LegalProfilesSection({
       address_text: form.address_text.trim(),
       state_code: form.state_code.trim(),
     };
-    if (form.effective_from !== '') {
-      const d = new Date(form.effective_from);
-      if (Number.isNaN(d.getTime())) return setMsg({ ok: false, text: 'Enter a valid effective-from date/time.' });
-      payload.effective_from = d.toISOString();
-    }
     setBusy(true);
     setMsg(null);
     const res = await sendJson<{ profile: LegalProfileRow }>('/api/admin/legal-profiles', 'POST', payload);
     setBusy(false);
     if (!res.ok) return setMsg({ ok: false, text: res.message });
     const created = res.data.profile;
-    setProfiles((prev) => [created, ...prev].sort((a, b) => b.effective_from.localeCompare(a.effective_from) || b.id - a.id));
-    if (new Date(created.effective_from).getTime() <= Date.now()) setActiveId(created.id);
+    // Server stamps effective_from = NOW(), so the newly appended row is immediately the active profile.
+    applyProfiles((prev) => prependLegalProfile(prev, created));
+    setActiveId(created.id);
+    onLegalProfileCreated?.(created);
     setForm(emptyProfile);
     setMsg({ ok: true, text: 'New legal profile appended.' });
   }
 
   const set = (k: keyof ProfileForm, v: string) => setForm({ ...form, [k]: v });
-  const text = (k: Exclude<keyof ProfileForm, 'effective_from'>, name: string) => (
+  const text = (k: keyof ProfileForm, name: string) => (
     <label className={label}>
       {name}
       <input type="text" value={form[k]} onChange={(e) => set(k, e.target.value)} className={field} />
@@ -1026,11 +1108,10 @@ export function LegalProfilesSection({
           {text('gstin', 'gstin')}
           {text('fssai_number', 'fssai_number')}
           {text('state_code', 'state_code')}
-          <label className={label}>
-            effective_from (optional)
-            <input type="datetime-local" value={form.effective_from} onChange={(e) => set('effective_from', e.target.value)} className={field} />
-          </label>
         </div>
+        <p className="text-xs text-muted">
+          A newly appended profile takes effect immediately: effective_from is stamped with the server timestamp.
+        </p>
         <label className={label}>
           address_text
           <textarea rows={2} value={form.address_text} onChange={(e) => set('address_text', e.target.value)} className={field} />
@@ -1071,6 +1152,17 @@ export function AdminSettingsClient({
   activeLegalProfileId: number | null;
 }) {
   const [tab, setTab] = useState<Tab>('Zones');
+  // Live state lifted above the tab switch: sections remount per tab, so they must seed from saved data, not SSR props.
+  const [zones, setZones] = useState(initialZones);
+  const [slots, setSlots] = useState(initialSlots);
+  const [feeConfigs, setFeeConfigs] = useState(initialFeeConfigs);
+  const [cmsSettings, setCmsSettings] = useState(initialCmsSettings);
+  const [legalProfiles, setLegalProfiles] = useState(initialLegalProfiles);
+  const [activeProfileId, setActiveProfileId] = useState(activeLegalProfileId);
+  const onLegalProfileCreated = (created: LegalProfileRow) => {
+    setLegalProfiles((prev) => prependLegalProfile(prev, created));
+    setActiveProfileId(created.id);
+  };
   return (
     <div className="space-y-4">
       <h1 className="font-display text-2xl font-extrabold">Settings</h1>
@@ -1090,12 +1182,12 @@ export function AdminSettingsClient({
           </button>
         ))}
       </div>
-      {tab === 'Zones' ? <ServiceZonesSection zones={initialZones} /> : null}
-      {tab === 'Delivery Slots' ? <DeliverySlotsSection slots={initialSlots} /> : null}
-      {tab === 'Delivery Fees' ? <FeeConfigsSection feeConfigs={initialFeeConfigs} /> : null}
-      {tab === 'CMS & Legal Policies' ? <CmsPoliciesSection cmsSettings={initialCmsSettings} /> : null}
+      {tab === 'Zones' ? <ServiceZonesSection zones={zones} onZonesChange={setZones} /> : null}
+      {tab === 'Delivery Slots' ? <DeliverySlotsSection slots={slots} onSlotsChange={setSlots} /> : null}
+      {tab === 'Delivery Fees' ? <FeeConfigsSection feeConfigs={feeConfigs} onFeeConfigsChange={setFeeConfigs} /> : null}
+      {tab === 'CMS & Legal Policies' ? <CmsPoliciesSection cmsSettings={cmsSettings} onCmsSettingsChange={setCmsSettings} /> : null}
       {tab === 'Store Legal Profiles' ? (
-        <LegalProfilesSection profiles={initialLegalProfiles} activeProfileId={activeLegalProfileId} />
+        <LegalProfilesSection profiles={legalProfiles} activeProfileId={activeProfileId} onLegalProfileCreated={onLegalProfileCreated} />
       ) : null}
     </div>
   );

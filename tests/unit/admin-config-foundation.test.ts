@@ -181,6 +181,19 @@ describe('admin-config schemas', () => {
     expect(createStoreLegalProfileSchema.safeParse({ ...profile, state_code: '3' }).success).toBe(false);
   });
 
+  it('never accepts a client-supplied legal profile effective_from (server stamps NOW())', () => {
+    const profile = {
+      legal_name: 'Sahasra Group', trade_name: 'Eggscellent', gstin: '36ABCDE1234F1Z5', fssai_number: '12345678901234',
+      address_text: 'Alwal, Secunderabad', state_code: '36',
+    };
+    const ok = createStoreLegalProfileSchema.safeParse(profile);
+    expect(ok.success).toBe(true);
+    expect(ok.success && 'effective_from' in ok.data).toBe(false);
+    for (const effective_from of ['2026-01-01T00:00:00Z', '2999-01-01T00:00:00+05:30', '2000-01-01T00:00:00.000Z', null, '']) {
+      expect(createStoreLegalProfileSchema.safeParse({ ...profile, effective_from }).success).toBe(false);
+    }
+  });
+
   it('validates staff PIN, phone and update minimum', () => {
     const staff = { phone: '9876543210', full_name: 'Ravi', role: 'DELIVERY_PARTNER', pin: '123456' };
     expect(createStaffSchema.parse(staff).phone).toBe('+919876543210');

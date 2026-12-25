@@ -351,11 +351,18 @@ export async function createStoreLegalProfile(
   input: CreateStoreLegalProfileInput,
   ipAddress?: string | null,
 ) {
+  // effective_from is always the server clock (never client-supplied) so the newest row is the one
+  // rpc_complete_order_delivery picks via ORDER BY effective_from DESC LIMIT 1, matching the Admin UI.
   const { data, error } = await getAdminClient()
     .from('store_legal_profiles')
     .insert({
-      ...input,
-      effective_from: input.effective_from ?? new Date().toISOString(),
+      legal_name: input.legal_name,
+      trade_name: input.trade_name,
+      gstin: input.gstin,
+      fssai_number: input.fssai_number,
+      address_text: input.address_text,
+      state_code: input.state_code,
+      effective_from: new Date().toISOString(),
       created_by: actor.userId,
     })
     .select('*')
