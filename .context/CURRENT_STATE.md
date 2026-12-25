@@ -1,5 +1,5 @@
-Last Completed: M4.11c / M4.11 closure (verified, pending commit)
-Active Files: supabase/migrations/0005_rpc_ops_delivery_and_dpdp.sql, supabase/migrations/0007_rpc_admin_reporting.sql, src/shared/types/database.types.ts, src/shared/schemas/ops.ts, src/server/domain/admin-financial-ops.service.ts, tests/db/suite1-lockdown.test.ts, tests/db/suite4-financial-matrix.test.ts, tests/unit/ops-foundation.test.ts, tests/unit/admin-orders-financial-api.test.ts, tests/security/suite3-app-security.test.ts, .context/CONVENTIONS.md, .context/MILESTONES.md, .context/CURRENT_STATE.md
-Next Step: Playbook G — Phase 4 Archival & Phase 5 Expansion
-Rejected Approaches: None.
+Last Completed: Phase 4 Archived (M4.1–M4.11 verified, 29 RPCs, 1311/1311 tests passing)
+Active Files: .context/ARCHIVE.md, .context/MILESTONES.md, .context/CONVENTIONS.md, .context/CURRENT_STATE.md
+Next Step: Execute M5.1 (Phase 5 Admin Config Zod Schemas & GeoJSON Polygon / Address Re-Evaluation Helpers) in fresh Phase 5 chat
+Rejected Approaches: TypeScript 6.0.3 (TS2882 on CSS imports, pinned ^5.8.3); esbuild JSX in Vitest 5 (use oxc.jsx in .mts); [inbucket] in supabase/config.toml (removed for CLI v3); hardcoded APP_ENV/MAINTENANCE_MODE in wrangler.jsonc vars; literal overrides.postcss range (use "$postcss"); APP_ENV !== 'production' fail-open stub guards (use explicit allowlist); bare header/footer @media print hide rules (scope :not(.bill-of-supply-sheet *)); passing null for string | undefined generated RPC params (omit key); upsert: true deterministic POD keys (use per-attempt non-upsert keys + CAS); pre-RPC SELECT version checks (pass p_expected_version inside FOR UPDATE); premature CSP enforcement before Phase 6 (keep Report-Only until Staging verification)
 Blockers: None
