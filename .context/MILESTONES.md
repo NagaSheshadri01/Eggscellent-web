@@ -58,7 +58,7 @@
 - [x] **M5.10 — Expand Vitest Security Suite 3 with Phase 5 Config, PIN Reveal, GeoJSON & Upload Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Stealth 404 on `/admin/settings`, `/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`; `OPERATIONS_STAFF` 403 on all `SUPER_ADMIN`-only Phase 5 endpoints (allowing only catalog stock toggles); bulk staff list omitting `pin_encrypted`; audited PIN reveal & 0s session revocation on PIN/role/deactivation; malformed GeoJSON & non-contiguous slab rejections; WebP magic-byte & 1 MB cap; CSRF & byte caps across all Phase 5 routes.
 
-- [ ] **M5.11 — Staging Deployment Workflow & Playwright E2E Suite 5 (PRD-184)**
+- [x] **M5.11 — Staging Deployment Workflow & Playwright E2E Suite 5 (PRD-184)**
   - Create `.github/workflows/deploy-staging.yml` (`supabase db push` + `lockdown.sql` + CI SQL Permission Gate + OpenNext Web Worker & `cron-worker/` Staging deploy) and document Staging secrets/env checklist.
   - Install Playwright and author Suite 5 (`tests/e2e/`) verifying Journeys 1–11 across desktop + 375px mobile viewports (auth/2FA, MapLibre pin picker + tile failover, checkout/wallet/subscriptions/ledger, `@media print` Bill of Supply, `/delivery` shift + POD upload + completion, `/admin` orders/disputes/COD/exports/catalog/settings/staff/automation).
 

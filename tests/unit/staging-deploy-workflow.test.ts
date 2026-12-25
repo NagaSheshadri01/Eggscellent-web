@@ -69,3 +69,47 @@ describe("playwright config", () => {
     expect(mobile?.use?.viewport).toEqual({ width: 375, height: 812 });
   });
 });
+
+describe("Suite 5 Playwright E2E static hygiene", () => {
+  const e2eFiles = ["helpers.ts", "storefront-commerce.spec.ts", "delivery-and-admin.spec.ts"].map((name) => ({
+    name,
+    text: readFileSync(resolve(root, "tests/e2e", name), "utf8"),
+  }));
+  const all = e2eFiles.map((f) => f.text).join("\n");
+
+  it("contains no skips, onlys or type-safety bypasses", () => {
+    for (const { name, text } of e2eFiles) {
+      expect(text, name).not.toMatch(/\.(skip|only)\s*\(/);
+      expect(text, name).not.toMatch(/\bas any\b/);
+      expect(text, name).not.toContain("@ts-ignore");
+      expect(text, name).not.toContain("@ts-expect-error");
+    }
+  });
+
+  it("covers the PRD-184 critical markers", () => {
+    for (const marker of [
+      "emulateMedia({ media: 'print' })",
+      "page.route('**/*openfreemap*'",
+      'capture="environment"',
+      "createMinimalValidJpegBuffer",
+      "STAFF_PIN_REVEALED",
+      "14",
+      "Pending morning add-ons",
+      "One-Time item price",
+      "Subscription Delivery Fee",
+    ]) {
+      expect(all, marker).toContain(marker);
+    }
+    for (const job of [
+      "MORNING_CUTOFF",
+      "PG_EXPIRY",
+      "POD_CLEANUP",
+      "WHATSAPP_OUTBOX",
+      "SHIFT_SHEET_EXPORT",
+      "DB_HYGIENE_CLEANUP",
+      "CAMPAIGN_DISPATCHER",
+    ]) {
+      expect(all, job).toContain(job);
+    }
+  });
+});
