@@ -128,21 +128,38 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
   return new Date(epoch + days * DAY_MS).toISOString().slice(0, 10);
 }
 
-/** Default D+1 IST; explicit D+1 or Today strictly before 06:00 IST. */
-export function resolveMorningCutoffDate(requested: string | undefined, now: Date): string {
-  const { date: today, hour } = getIstParts(now);
-  const tomorrow = addDaysToIsoDate(today, 1);
-  if (requested === undefined || requested === tomorrow) return tomorrow;
-  if (requested === today) {
-    if (hour < 6) return today;
-    throw new Error("Morning cutoff for today is only allowed before 06:00 IST");
-  }
-  throw new Error("target_delivery_date must be tomorrow (D+1) or today before 06:00 IST");
-}
-
 /** Normalize `HH:MM` or `HH:MM:SS` to `HH:MM:SS` for lexical comparison. */
 export function normalizeTime(value: string): string {
   return value.length === 5 ? `${value}:00` : value.slice(0, 8);
+}
+
+export const DEFAULT_MORNING_CUTOFF_RUN_TIME_IST = "22:00:00";
+
+/**
+ * Default D+1 IST. D+1 (explicit or default) only at/after the scheduled cutoff
+ * `run_time_ist`; Today strictly before 06:00 IST.
+ */
+export function resolveMorningCutoffDate(
+  requested: string | undefined,
+  now: Date,
+  runTimeIst?: string | null,
+): string {
+  const { date: today, time, hour } = getIstParts(now);
+  const tomorrow = addDaysToIsoDate(today, 1);
+  if (requested === undefined || requested === tomorrow) {
+    const effectiveRunTime = normalizeTime(runTimeIst ?? DEFAULT_MORNING_CUTOFF_RUN_TIME_IST);
+    if (time < effectiveRunTime) {
+      throw new Error(
+        `VALIDATION_ERROR: Morning cutoff for tomorrow (D+1) cannot be run before the scheduled cutoff time (${effectiveRunTime.slice(0, 5)} IST).`,
+      );
+    }
+    return tomorrow;
+  }
+  if (requested === today) {
+    if (hour < 6) return today;
+    throw new Error("VALIDATION_ERROR: Morning cutoff for today is only allowed before 06:00 IST");
+  }
+  throw new Error("VALIDATION_ERROR: target_delivery_date must be tomorrow (D+1) or today before 06:00 IST");
 }
 
 /* ───────────── CSV + error redaction ───────────── */
@@ -212,7 +229,7 @@ export const MORNING_CUTOFF_MAX_BATCHES = 500;
 const LEASE_RENEW_EVERY_BATCHES = 10;
 
 export async function runMorningCutoffJob(ctx: JobContext): Promise<JobOutput> {
-  const target = resolveMorningCutoffDate(ctx.options?.targetDeliveryDate, ctx.now);
+  const target = resolveMorningCutoffDate(ctx.options?.targetDeliveryDate, ctx.now, ctx.schedule.run_time_ist);
   const limit = batchLimit(ctx.env);
   let cursor: string | null = null;
   let batches = 0;
@@ -291,18 +308,37 @@ export async function runPodCleanupJob(ctx: JobContext): Promise<JobOutput> {
   const retentionDays = clampInt(cfg.retention_days, 30, 7, 365);
   const cutoffIso = new Date(ctx.now.getTime() - retentionDays * DAY_MS).toISOString();
 
+  // COALESCE(dispute_resolved_at, delivered_at, pod_uploaded_at) < cutoffIso (PRD-108).
   const { data, error } = await ctx.supabase
     .from("orders")
-    .select("id, pod_storage_path")
+    .select("id, pod_storage_path, dispute_resolved_at, delivered_at, pod_uploaded_at")
     .not("pod_storage_path", "is", null)
-    .lt("pod_uploaded_at", cutoffIso)
+    .or(
+      `dispute_resolved_at.lt.${cutoffIso},and(dispute_resolved_at.is.null,delivered_at.lt.${cutoffIso}),and(dispute_resolved_at.is.null,delivered_at.is.null,pod_uploaded_at.lt.${cutoffIso})`,
+    )
     .neq("status", "DISPUTED_HOLD")
     .order("pod_uploaded_at", { ascending: true })
     .order("id", { ascending: true })
     .limit(POD_CLEANUP_MAX_DELETES);
   if (error) throw error;
 
-  const rows = ((data ?? []) as Array<{ id: string; pod_storage_path: string | null }>).slice(0, POD_CLEANUP_MAX_DELETES);
+  const cutoffMs = Date.parse(cutoffIso);
+  const rows = (
+    (data ?? []) as Array<{
+      id: string;
+      pod_storage_path: string | null;
+      dispute_resolved_at?: string | null;
+      delivered_at?: string | null;
+      pod_uploaded_at?: string | null;
+    }>
+  )
+    .filter((row) => {
+      const effectiveRetentionTs = row.dispute_resolved_at ?? row.delivered_at ?? row.pod_uploaded_at ?? null;
+      if (effectiveRetentionTs === null) return false;
+      const ms = Date.parse(effectiveRetentionTs);
+      return Number.isFinite(ms) && ms < cutoffMs;
+    })
+    .slice(0, POD_CLEANUP_MAX_DELETES);
   const ids = rows.map((r) => r.id);
   const paths = rows
     .map((r) => (r.pod_storage_path ?? "").replace(/^\/+/, "").replace(/^pod-photos\//, ""))
@@ -367,7 +403,13 @@ async function sendWithAbort(
 export async function runWhatsappOutboxJob(ctx: JobContext): Promise<JobOutput> {
   const { data, error } = await ctx.supabase.rpc("rpc_claim_outbox_batch", { p_limit: batchLimit(ctx.env) });
   if (error) throw error;
-  const claimedRaw = asRecord(data).claimed;
+  const claimRes = asRecord(data);
+  const staleMarketingFailed = num(claimRes.stale_marketing_failed);
+  const rpcTotalFailedCount =
+    typeof claimRes.total_failed_count === "number" && Number.isFinite(claimRes.total_failed_count)
+      ? claimRes.total_failed_count
+      : null;
+  const claimedRaw = claimRes.claimed;
   const claimed = (Array.isArray(claimedRaw) ? claimedRaw : []) as ClaimedOutboxRow[];
 
   let sent = 0;
@@ -419,7 +461,8 @@ export async function runWhatsappOutboxJob(ctx: JobContext): Promise<JobOutput> 
     .select("id", { count: "exact", head: true })
     .eq("status", "FAILED");
   if (dead.error) throw dead.error;
-  const deadLetterCount = dead.count ?? 0;
+  const postSendCount = dead.count ?? 0;
+  const deadLetterCount = rpcTotalFailedCount === null ? postSendCount : Math.max(postSendCount, rpcTotalFailedCount);
 
   return {
     details: {
@@ -430,6 +473,8 @@ export async function runWhatsappOutboxJob(ctx: JobContext): Promise<JobOutput> 
       update_errors: updateErrors,
       dead_letter_failed_count: deadLetterCount,
       dead_letter_alert: deadLetterCount > DEAD_LETTER_ALERT_THRESHOLD,
+      stale_marketing_failed: staleMarketingFailed,
+      stale_marketing_alert: staleMarketingFailed > 0,
     },
   };
 }
@@ -666,20 +711,33 @@ export async function runCampaignDispatcherJob(ctx: JobContext): Promise<JobOutp
 
   let dispatched = 0;
   let failedCount = 0;
+  const failures: string[] = [];
   for (const campaign of due) {
+    // p_actor_user_id: null → executes as SYSTEM_CRON (never FORBIDDEN if the creator is later deactivated/demoted).
     const res = await ctx.supabase.rpc("rpc_fanout_campaign", {
       p_campaign_id: campaign.id,
-      p_actor_user_id: campaign.created_by,
+      p_actor_user_id: null,
     });
     if (res.error) {
       failedCount += 1;
+      failures.push(`${campaign.id}: ${sanitizeError(res.error)}`);
       continue;
     }
     dispatched += 1;
     if (campaign.schedule_type === "ONCE") {
       const upd = await ctx.supabase.from("notification_campaigns").update({ is_enabled: false }).eq("id", campaign.id);
-      if (upd.error) failedCount += 1;
+      if (upd.error) {
+        failedCount += 1;
+        failures.push(`${campaign.id}: disable failed: ${sanitizeError(upd.error)}`);
+      }
     }
+  }
+  if (failedCount > 0) {
+    throw new Error(
+      sanitizeError(
+        `Campaign dispatcher failed for ${failedCount} campaign(s) (dispatched ${dispatched}): ${failures.join("; ")}`,
+      ),
+    );
   }
   return { details: { dispatched_count: dispatched, failed_count: failedCount } };
 }

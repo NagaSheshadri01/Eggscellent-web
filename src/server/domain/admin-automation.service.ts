@@ -423,10 +423,30 @@ export async function updateAutomationSchedule(
   return { job: data };
 }
 
-export function resolveMorningCutoffTargetDate(requestedDate?: string, now: Date = new Date()): string {
+const DEFAULT_MORNING_CUTOFF_RUN_TIME_IST = '22:00:00';
+
+function normalizeIstTime(value: string): string {
+  return value.length === 5 ? `${value}:00` : value.slice(0, 8);
+}
+
+export function resolveMorningCutoffTargetDate(
+  requestedDate?: string,
+  now: Date = new Date(),
+  runTimeIst?: string | null,
+): string {
   const today = formatIstDate(now);
   const tomorrow = addIstDays(today, 1);
-  if (requestedDate === undefined || requestedDate === tomorrow) return tomorrow;
+  if (requestedDate === undefined || requestedDate === tomorrow) {
+    const effectiveRunTimeIst = normalizeIstTime(runTimeIst ?? DEFAULT_MORNING_CUTOFF_RUN_TIME_IST);
+    if (formatIstTime(now) < effectiveRunTimeIst) {
+      throw new HttpError(
+        400,
+        'VALIDATION_ERROR',
+        `Morning cutoff for tomorrow (D+1) cannot be run before the scheduled cutoff time (${effectiveRunTimeIst.slice(0, 5)} IST).`,
+      );
+    }
+    return tomorrow;
+  }
   if (requestedDate === today) {
     if (istHour(now) < 6) return today;
     throw new HttpError(
@@ -488,7 +508,7 @@ export async function runAutomationJob(
 ) {
   const { data, error } = await getAdminClient()
     .from('automation_schedules')
-    .select('job_key')
+    .select('job_key, run_time_ist')
     .eq('job_key', jobKey)
     .maybeSingle();
   if (error) throw dbError(error);
@@ -496,7 +516,11 @@ export async function runAutomationJob(
 
   let targetDeliveryDate: string | undefined;
   if (jobKey === 'MORNING_CUTOFF') {
-    targetDeliveryDate = resolveMorningCutoffTargetDate(input.target_delivery_date, options?.now);
+    targetDeliveryDate = resolveMorningCutoffTargetDate(
+      input.target_delivery_date,
+      options?.now ?? new Date(),
+      data.run_time_ist,
+    );
   } else if (input.target_delivery_date !== undefined) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'target_delivery_date is only supported for MORNING_CUTOFF.');
   }

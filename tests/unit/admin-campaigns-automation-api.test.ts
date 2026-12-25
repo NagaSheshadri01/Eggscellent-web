@@ -257,15 +257,59 @@ describe('automation service', () => {
   });
 
   it('resolves morning cutoff target dates', () => {
-    // 2026-12-25 00:00 UTC = 05:30 IST ; 00:30 UTC = 06:00 IST
+    // 2026-12-25 00:00 UTC = 05:30 IST ; 00:30 UTC = 06:00 IST ; 16:45 UTC = 22:15 IST
     const early = new Date('2026-12-25T00:00:00Z');
     const late = new Date('2026-12-25T00:30:00Z');
-    expect(resolveMorningCutoffTargetDate(undefined, early)).toBe('2026-12-26');
-    expect(resolveMorningCutoffTargetDate('2026-12-26', late)).toBe('2026-12-26');
+    const postCutoff = new Date('2026-12-25T16:45:00Z');
+    expect(resolveMorningCutoffTargetDate(undefined, postCutoff)).toBe('2026-12-26');
+    expect(resolveMorningCutoffTargetDate('2026-12-26', postCutoff)).toBe('2026-12-26');
     expect(resolveMorningCutoffTargetDate('2026-12-25', early)).toBe('2026-12-25');
     expect(() => resolveMorningCutoffTargetDate('2026-12-25', late)).toThrow(HttpError);
     expect(() => resolveMorningCutoffTargetDate('2026-12-24', early)).toThrow(HttpError);
     expect(() => resolveMorningCutoffTargetDate('2026-12-27', early)).toThrow(HttpError);
+  });
+
+  it('rejects D+1 before schedule.run_time_ist and allows it at/after', () => {
+    // 2026-12-25 16:00 UTC = 21:30 IST ; 16:30 UTC = 22:00 IST ; 15:00 UTC = 20:30 IST
+    const before = new Date('2026-12-25T16:00:00Z');
+    const at = new Date('2026-12-25T16:30:00Z');
+    for (const requested of [undefined, '2026-12-26']) {
+      expect(() => resolveMorningCutoffTargetDate(requested, before)).toThrow(
+        expect.objectContaining({ status: 400, code: 'VALIDATION_ERROR' }),
+      );
+      expect(() => resolveMorningCutoffTargetDate(requested, before, '22:00:00')).toThrow(/before the scheduled cutoff time \(22:00 IST\)/);
+      expect(resolveMorningCutoffTargetDate(requested, at, '22:00:00')).toBe('2026-12-26');
+    }
+    expect(resolveMorningCutoffTargetDate(undefined, new Date('2026-12-25T15:00:00Z'), '20:30')).toBe('2026-12-26');
+    expect(() => resolveMorningCutoffTargetDate(undefined, at, '22:30')).toThrow(/22:30 IST/);
+  });
+
+  it('runAutomationJob(MORNING_CUTOFF) honours schedule.run_time_ist for D+1', async () => {
+    const runJob = vi.fn(async (jobKey: string) => ({
+      ok: true as const,
+      skipped: false as const,
+      jobKey: jobKey as AutomationJobKey,
+      executedAt: 'now',
+    }));
+    store.automation_schedules!.find((j) => j.job_key === 'MORNING_CUTOFF')!.run_time_ist = '22:30:00';
+    // 22:15 IST is before the configured 22:30 cutoff.
+    await expect(
+      runAutomationJob(actor, 'MORNING_CUTOFF', {}, null, { cronBinding: { runJob }, now: new Date('2026-12-25T16:45:00Z') }),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' });
+    await expect(
+      runAutomationJob(actor, 'MORNING_CUTOFF', { target_delivery_date: '2026-12-26' }, null, {
+        cronBinding: { runJob },
+        now: new Date('2026-12-25T16:45:00Z'),
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' });
+    expect(runJob).not.toHaveBeenCalled();
+    // 22:35 IST is after the configured cutoff.
+    const out = await runAutomationJob(actor, 'MORNING_CUTOFF', { target_delivery_date: '2026-12-26' }, null, {
+      cronBinding: { runJob },
+      now: new Date('2026-12-25T17:05:00Z'),
+    });
+    expect(out.target_delivery_date).toBe('2026-12-26');
+    expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: '2026-12-26' });
   });
 
   it('runs jobs through the private binding only', async () => {
@@ -275,7 +319,8 @@ describe('automation service', () => {
       jobKey: jobKey as AutomationJobKey,
       executedAt: 'now',
     }));
-    const now = new Date('2026-12-25T10:00:00Z');
+    // 2026-12-25 16:45 UTC = 22:15 IST (post-cutoff)
+    const now = new Date('2026-12-25T16:45:00Z');
     const out = await runAutomationJob(actor, 'MORNING_CUTOFF', {}, null, { cronBinding: { runJob }, now });
     expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: '2026-12-26' });
     expect(out.target_delivery_date).toBe('2026-12-26');
@@ -374,12 +419,33 @@ describe('POST /api/admin/automation/[job_key]/run', () => {
     expect(auditActions().filter((x) => x === 'AUTOMATION_JOB_TRIGGERED')).toHaveLength(2);
   });
 
-  it('runs MORNING_CUTOFF with a valid target date', async () => {
-    const runJob = bind();
-    const tomorrow = addIstDays(formatIstDate(new Date()), 1);
-    const res = await run('MORNING_CUTOFF', { target_delivery_date: tomorrow });
-    expect(res.status).toBe(200);
-    expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: tomorrow });
+  it('runs MORNING_CUTOFF with a valid target date (post-cutoff 22:15 IST)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-25T16:45:00Z'));
+      const runJob = bind();
+      const tomorrow = addIstDays(formatIstDate(new Date()), 1);
+      expect(tomorrow).toBe('2026-12-26');
+      const res = await run('MORNING_CUTOFF', { target_delivery_date: tomorrow });
+      expect(res.status).toBe(200);
+      expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: tomorrow });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects MORNING_CUTOFF D+1 before the scheduled cutoff (14:00 IST)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-25T08:30:00Z'));
+      const runJob = bind();
+      const res = await run('MORNING_CUTOFF', { target_delivery_date: '2026-12-26' });
+      expect(res.status).toBe(400);
+      expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+      expect(runJob).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects invalid input', async () => {

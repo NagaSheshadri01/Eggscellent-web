@@ -336,7 +336,13 @@ describe("PG_EXPIRY", () => {
 
 describe("POD_CLEANUP", () => {
   it("caps at 50, skips DISPUTED_HOLD, removes normalized paths and clears pod_storage_path", async () => {
-    const rows = Array.from({ length: 60 }, (_, i) => ({ id: `o${i}`, pod_storage_path: i === 0 ? "pod-photos/2026-01-01/o0" : `2026-01-01/o${i}` }));
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: `o${i}`,
+      pod_storage_path: i === 0 ? "pod-photos/2026-01-01/o0" : `2026-01-01/o${i}`,
+      dispute_resolved_at: null,
+      delivered_at: null,
+      pod_uploaded_at: "2025-12-01T00:00:00.000Z",
+    }));
     const db = makeDb({
       schedules: { POD_CLEANUP: schedule("POD_CLEANUP", { config_json: { retention_days: 3 } }) },
       tables: (c) => (c.table === "orders" && c.op === "select" ? { data: rows } : undefined),
@@ -345,7 +351,13 @@ describe("POD_CLEANUP", () => {
     const select = db.calls.find((c) => c.table === "orders" && c.op === "select");
     expect(select?.limit).toBe(50);
     expect(select?.filters).toContainEqual(["neq", "status", "DISPUTED_HOLD"]);
-    expect(select?.filters).toContainEqual(["lt", "pod_uploaded_at", new Date(NOW_2200.getTime() - 7 * 86_400_000).toISOString()]);
+    expect(select?.filters).toContainEqual(["not", "pod_storage_path", "is", null]);
+    const cutoffIso = new Date(NOW_2200.getTime() - 7 * 86_400_000).toISOString();
+    expect(select?.filters).toContainEqual([
+      "or",
+      `dispute_resolved_at.lt.${cutoffIso},and(dispute_resolved_at.is.null,delivered_at.lt.${cutoffIso}),and(dispute_resolved_at.is.null,delivered_at.is.null,pod_uploaded_at.lt.${cutoffIso})`,
+    ]);
+    expect(select?.filters.some((f) => f[0] === "lt")).toBe(false);
     expect(db.removed).toHaveLength(1);
     expect(db.removed[0]).toHaveLength(50);
     expect(db.removed[0]?.[0]).toBe("2026-01-01/o0");
@@ -364,6 +376,27 @@ describe("POD_CLEANUP", () => {
     const res = await run("POD_CLEANUP", db);
     expect(db.removed).toHaveLength(0);
     expect(res).toMatchObject({ details: { deleted_count: 0, retention_days: 30 } });
+  });
+
+  it("retains by COALESCE(dispute_resolved_at, delivered_at, pod_uploaded_at) and never purges a recently resolved dispute", async () => {
+    const daysAgo = (d: number) => new Date(NOW_2200.getTime() - d * 86_400_000).toISOString();
+    const rows = [
+      // Long dispute resolved 5 days ago: uploaded 45 days ago but must NOT be purged.
+      { id: "recent-dispute", pod_storage_path: "2025-11-26/recent-dispute", dispute_resolved_at: daysAgo(5), delivered_at: daysAgo(44), pod_uploaded_at: daysAgo(45) },
+      { id: "old-dispute", pod_storage_path: "2025-11-26/old-dispute", dispute_resolved_at: daysAgo(31), delivered_at: daysAgo(44), pod_uploaded_at: daysAgo(45) },
+      { id: "old-delivery", pod_storage_path: "2025-12-10/old-delivery", dispute_resolved_at: null, delivered_at: daysAgo(31), pod_uploaded_at: daysAgo(31) },
+      { id: "old-upload", pod_storage_path: "2025-12-10/old-upload", dispute_resolved_at: null, delivered_at: null, pod_uploaded_at: daysAgo(31) },
+      { id: "recent-delivery", pod_storage_path: "2025-12-10/recent-delivery", dispute_resolved_at: null, delivered_at: daysAgo(10), pod_uploaded_at: daysAgo(40) },
+    ];
+    const db = makeDb({
+      schedules: { POD_CLEANUP: schedule("POD_CLEANUP") },
+      tables: (c) => (c.table === "orders" && c.op === "select" ? { data: rows } : undefined),
+    });
+    const res = await run("POD_CLEANUP", db);
+    expect(db.removed[0]).toEqual(["2025-11-26/old-dispute", "2025-12-10/old-delivery", "2025-12-10/old-upload"]);
+    const update = db.calls.find((c) => c.table === "orders" && c.op === "update");
+    expect(update?.filters.find((f) => f[0] === "in")?.[2]).toEqual(["old-dispute", "old-delivery", "old-upload"]);
+    expect(res).toMatchObject({ ok: true, details: { deleted_count: 3, retention_days: 30 } });
   });
 });
 
@@ -443,6 +476,34 @@ describe("WHATSAPP_OUTBOX", () => {
     expect(String(failed?.last_error)).not.toContain("tok.en-123");
     expect(res).toMatchObject({ details: { claimed: 3, sent: 0, retried: 2, failed: 1, dead_letter_failed_count: 11, dead_letter_alert: true } });
     expect(alerts.map((a) => a.type)).toEqual(["WHATSAPP_DEAD_LETTER"]);
+  });
+
+  it("surfaces stale_marketing_failed as a STALE_MARKETING_FAILED alert and honours total_failed_count", async () => {
+    const db = makeDb({
+      schedules: { WHATSAPP_OUTBOX: schedule("WHATSAPP_OUTBOX") },
+      rpc: () => ({ data: { claimed: [], stale_marketing_failed: 2, total_failed_count: 4 } }),
+      tables: (c) => (c.table === "notification_outbox" && c.op === "select" ? { count: 3 } : undefined),
+    });
+    const alerts: CronAlert[] = [];
+    const res = await run("WHATSAPP_OUTBOX", db, { onAlert: (a) => alerts.push(a) });
+    expect(res).toMatchObject({
+      ok: true,
+      details: { stale_marketing_failed: 2, stale_marketing_alert: true, dead_letter_failed_count: 4, dead_letter_alert: false },
+    });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ type: "STALE_MARKETING_FAILED", jobKey: "WHATSAPP_OUTBOX" });
+  });
+
+  it("does not raise STALE_MARKETING_FAILED when the RPC reports zero", async () => {
+    const db = makeDb({
+      schedules: { WHATSAPP_OUTBOX: schedule("WHATSAPP_OUTBOX") },
+      rpc: () => ({ data: { claimed: [] } }),
+      tables: (c) => (c.table === "notification_outbox" && c.op === "select" ? { count: 0 } : undefined),
+    });
+    const alerts: CronAlert[] = [];
+    const res = await run("WHATSAPP_OUTBOX", db, { onAlert: (a) => alerts.push(a) });
+    expect(res).toMatchObject({ details: { stale_marketing_failed: 0, stale_marketing_alert: false } });
+    expect(alerts).toHaveLength(0);
   });
 
   it("aborts a hung provider after the per-call timeout", async () => {
@@ -557,14 +618,45 @@ describe("CAMPAIGN_DISPATCHER", () => {
     });
     const res = await run("CAMPAIGN_DISPATCHER", db);
     expect(db.rpcs).toEqual([
-      { name: "rpc_fanout_campaign", args: { p_campaign_id: "a", p_actor_user_id: "admin-a" } },
-      { name: "rpc_fanout_campaign", args: { p_campaign_id: "d", p_actor_user_id: "admin-d" } },
+      { name: "rpc_fanout_campaign", args: { p_campaign_id: "a", p_actor_user_id: null } },
+      { name: "rpc_fanout_campaign", args: { p_campaign_id: "d", p_actor_user_id: null } },
     ]);
     const disables = db.calls.filter((c) => c.table === "notification_campaigns" && c.op === "update");
     expect(disables).toHaveLength(1);
     expect(disables[0]?.payload).toEqual({ is_enabled: false });
     expect(filterValue(disables[0] as Call, "eq", "id")).toBe("a");
     expect(res).toMatchObject({ details: { dispatched_count: 2, failed_count: 0 } });
+  });
+
+  it("keeps dispatching healthy campaigns after a failure, then stamps FAILED and raises JOB_FAILED", async () => {
+    const campaigns = [
+      { id: "bad", schedule_type: "RECURRING_DAILY", scheduled_date: null, run_time_ist: "08:00:00", last_run_ist_date: null, created_by: "demoted" },
+      { id: "good", schedule_type: "ONCE", scheduled_date: "2026-01-10", run_time_ist: "08:00:00", last_run_ist_date: null, created_by: "admin" },
+    ];
+    const db = makeDb({
+      schedules: { CAMPAIGN_DISPATCHER: schedule("CAMPAIGN_DISPATCHER") },
+      tables: (c) => (c.table === "notification_campaigns" && c.op === "select" ? { data: campaigns } : undefined),
+      rpc: (_name, args) =>
+        args.p_campaign_id === "bad"
+          ? { error: { message: "boom Bearer abc.def-ghi for +919876543210" } }
+          : { data: { ok: true } },
+    });
+    const alerts: CronAlert[] = [];
+    const res = await run("CAMPAIGN_DISPATCHER", db, { onAlert: (a) => alerts.push(a) });
+    expect(db.rpcs.map((r) => r.args)).toEqual([
+      { p_campaign_id: "bad", p_actor_user_id: null },
+      { p_campaign_id: "good", p_actor_user_id: null },
+    ]);
+    expect(db.calls.some((c) => c.table === "notification_campaigns" && c.op === "update" && filterValue(c, "eq", "id") === "good")).toBe(true);
+    expect(res).toMatchObject({ ok: false, skipped: false, jobKey: "CAMPAIGN_DISPATCHER" });
+    const patch = db.completion()?.payload;
+    expect(patch?.last_status).toBe("FAILED");
+    const lastError = String(patch?.last_error);
+    expect(lastError).toContain("Campaign dispatcher failed for 1 campaign(s)");
+    expect(lastError).not.toContain("abc.def-ghi");
+    expect(lastError).not.toContain("+919876543210");
+    expect(lastError).toContain("+91******3210");
+    expect(alerts.map((a) => a.type)).toEqual(["JOB_FAILED"]);
   });
 });
 
@@ -594,9 +686,42 @@ describe("runScheduledTick", () => {
     });
     const tick = await runScheduledTick(ENV, { supabase: db.client, now: () => NOW_2200 });
     expect([...tick.executedJobs].sort()).toEqual(["CAMPAIGN_DISPATCHER", "MORNING_CUTOFF", "PG_EXPIRY", "WHATSAPP_OUTBOX"]);
-    expect(tick.skippedHeavyJobs).toEqual(["POD_CLEANUP", "SHIFT_SHEET_EXPORT", "DB_HYGIENE_CLEANUP"]);
+    // SHIFT_SHEET_EXPORT is not due post-cutoff until MORNING_CUTOFF stamps D+1.
+    expect(tick.skippedHeavyJobs).toEqual(["POD_CLEANUP", "DB_HYGIENE_CLEANUP"]);
     const names = db.rpcs.map((r) => r.name);
     expect(names).toContain("rpc_run_morning_cutoff_batch");
+    expect(names).not.toContain("rpc_db_hygiene_cleanup");
+    expect(db.calls.some((c) => c.table === "orders")).toBe(false);
+  });
+
+  it("runs ZERO heavy jobs while another heavy job holds an active lease, but still runs due light jobs", async () => {
+    const schedules: Record<string, AutomationScheduleRow> = {
+      MORNING_CUTOFF: schedule("MORNING_CUTOFF", {
+        run_time_ist: "22:00:00",
+        locked_until: new Date(NOW_2200.getTime() + 60_000).toISOString(),
+        lock_token: "held",
+        last_status: "RUNNING",
+      }),
+      POD_CLEANUP: schedule("POD_CLEANUP", { run_time_ist: "03:00:00" }),
+      DB_HYGIENE_CLEANUP: schedule("DB_HYGIENE_CLEANUP", { run_time_ist: "03:30:00" }),
+      PG_EXPIRY: schedule("PG_EXPIRY", { interval_minutes: 5 }),
+      WHATSAPP_OUTBOX: schedule("WHATSAPP_OUTBOX", { interval_minutes: 2 }),
+      CAMPAIGN_DISPATCHER: schedule("CAMPAIGN_DISPATCHER", { interval_minutes: 2 }),
+    };
+    const db = makeDb({
+      schedules,
+      rpc: (name) => (name === "rpc_claim_outbox_batch" ? { data: { claimed: [] } } : { data: {} }),
+      tables: (c) => {
+        if (c.table === "notification_campaigns") return { data: [] };
+        if (c.table === "notification_outbox") return { count: 0 };
+        return undefined;
+      },
+    });
+    const tick = await runScheduledTick(ENV, { supabase: db.client, now: () => NOW_2200 });
+    expect([...tick.executedJobs].sort()).toEqual(["CAMPAIGN_DISPATCHER", "PG_EXPIRY", "WHATSAPP_OUTBOX"]);
+    expect(tick.skippedHeavyJobs).toEqual(["POD_CLEANUP", "DB_HYGIENE_CLEANUP"]);
+    const names = db.rpcs.map((r) => r.name);
+    expect(names).not.toContain("rpc_run_morning_cutoff_batch");
     expect(names).not.toContain("rpc_db_hygiene_cleanup");
     expect(db.calls.some((c) => c.table === "orders")).toBe(false);
   });
@@ -635,5 +760,73 @@ describe("isScheduleDue", () => {
     const ranToday = new Date("2026-01-09T22:00:00Z").toISOString();
     expect(isScheduleDue(schedule("POD_CLEANUP", { run_time_ist: "03:00:00", last_run_at: ranToday, last_status: "SUCCEEDED" }), NOW_2200)).toBe(false);
     expect(isScheduleDue(schedule("POD_CLEANUP", { run_time_ist: "03:00:00", last_run_at: ranToday, last_status: "FAILED" }), NOW_2200)).toBe(true);
+  });
+
+  it("gates post-cutoff SHIFT_SHEET_EXPORT on MORNING_CUTOFF completing D+1", () => {
+    // 2026-01-10 22:10 IST
+    const now = new Date("2026-01-10T16:40:00Z");
+    const cutoffRanAt = new Date("2026-01-10T16:30:00Z").toISOString(); // 22:00 IST
+    const sheet = schedule("SHIFT_SHEET_EXPORT", { run_time_ist: "05:30:00", last_run_at: new Date("2026-01-10T00:00:00Z").toISOString() });
+    const pending = [sheet, schedule("MORNING_CUTOFF", { run_time_ist: "22:00:00", last_run_at: cutoffRanAt, last_completed_delivery_date: "2026-01-10" })];
+    expect(isScheduleDue(sheet, now, pending)).toBe(false);
+    expect(isScheduleDue(sheet, now)).toBe(false);
+
+    const done = [sheet, schedule("MORNING_CUTOFF", { run_time_ist: "22:00:00", last_run_at: cutoffRanAt, last_completed_delivery_date: "2026-01-11" })];
+    expect(isScheduleDue(sheet, now, done)).toBe(true);
+
+    // Already exported after the cutoff run -> not due again.
+    const exported = { ...sheet, last_run_at: new Date("2026-01-10T16:35:00Z").toISOString() };
+    expect(isScheduleDue(exported, now, done)).toBe(false);
+
+    // Morning 05:30 refresh stays independent of the cutoff gate.
+    const morning = new Date("2026-01-10T00:05:00Z"); // 05:35 IST
+    const yesterdayExport = { ...sheet, last_run_at: new Date("2026-01-09T16:40:00Z").toISOString() };
+    expect(isScheduleDue(yesterdayExport, morning, pending)).toBe(true);
+    expect(isScheduleDue(yesterdayExport, new Date("2026-01-09T23:50:00Z"), pending)).toBe(false); // 05:20 IST
+  });
+});
+
+describe("MORNING_CUTOFF D+1 gate (C6)", () => {
+  const done = { data: { users_processed: 0, has_more: false, next_cursor_user_id: null } };
+  // 2026-01-10 21:30 IST and 22:05 IST
+  const NOW_2130 = new Date("2026-01-10T16:00:00Z");
+  const NOW_2205 = new Date("2026-01-10T16:35:00Z");
+
+  it("rejects D+1 at 21:30 IST (before 22:00:00) for explicit and default targets", async () => {
+    for (const options of [{ targetDeliveryDate: "2026-01-11" }, undefined]) {
+      const db = makeDb({ schedules: { MORNING_CUTOFF: schedule("MORNING_CUTOFF", { run_time_ist: "22:00:00" }) }, rpc: () => done });
+      const res = await run("MORNING_CUTOFF", db, { now: NOW_2130, ...(options ? { options } : {}) });
+      expect(res).toMatchObject({ ok: false, skipped: false });
+      if (!res.ok && !res.skipped) {
+        expect(res.error).toContain("VALIDATION_ERROR");
+        expect(res.error).toContain("22:00 IST");
+      }
+      expect(db.rpcs).toHaveLength(0);
+      expect(db.completion()?.payload).not.toHaveProperty("last_completed_delivery_date");
+    }
+  });
+
+  it("permits D+1 at 22:05 IST", async () => {
+    const db = makeDb({ schedules: { MORNING_CUTOFF: schedule("MORNING_CUTOFF", { run_time_ist: "22:00" }) }, rpc: () => done });
+    const res = await run("MORNING_CUTOFF", db, { now: NOW_2205, options: { targetDeliveryDate: "2026-01-11" } });
+    expect(res).toMatchObject({ ok: true });
+    expect(db.rpcs[0]?.args.p_target_delivery_date).toBe("2026-01-11");
+    expect(db.completion()?.payload?.last_completed_delivery_date).toBe("2026-01-11");
+  });
+
+  it("honours a custom schedule.run_time_ist", async () => {
+    const db = makeDb({ schedules: { MORNING_CUTOFF: schedule("MORNING_CUTOFF", { run_time_ist: "22:30:00" }) }, rpc: () => done });
+    const res = await run("MORNING_CUTOFF", db, { now: NOW_2205 });
+    expect(res).toMatchObject({ ok: false });
+    expect(db.rpcs).toHaveLength(0);
+  });
+
+  it("permits Today at 05:30 IST and rejects Today at 06:00 IST", async () => {
+    const early = makeDb({ schedules: { MORNING_CUTOFF: schedule("MORNING_CUTOFF") }, rpc: () => done });
+    expect(await run("MORNING_CUTOFF", early, { now: NOW_0530, options: { targetDeliveryDate: "2026-01-10" } })).toMatchObject({ ok: true });
+    const late = makeDb({ schedules: { MORNING_CUTOFF: schedule("MORNING_CUTOFF") }, rpc: () => done });
+    const NOW_0600 = new Date("2026-01-10T00:30:00Z");
+    expect(await run("MORNING_CUTOFF", late, { now: NOW_0600, options: { targetDeliveryDate: "2026-01-10" } })).toMatchObject({ ok: false });
+    expect(late.rpcs).toHaveLength(0);
   });
 });

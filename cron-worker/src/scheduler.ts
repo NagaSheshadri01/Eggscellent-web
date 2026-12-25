@@ -7,6 +7,7 @@ import {
   createStubCronMessagingProvider,
   getIstParts,
   addDaysToIsoDate,
+  DEFAULT_MORNING_CUTOFF_RUN_TIME_IST,
   normalizeTime,
   sanitizeError,
   type AutomationScheduleRow,
@@ -26,7 +27,7 @@ const LIGHT_JOBS: readonly CronJobKey[] = ["PG_EXPIRY", "WHATSAPP_OUTBOX", "CAMP
 const HEAVY_PRIORITY: readonly CronJobKey[] = ["MORNING_CUTOFF", "POD_CLEANUP", "SHIFT_SHEET_EXPORT", "DB_HYGIENE_CLEANUP"];
 
 export interface CronAlert {
-  type: "JOB_FAILED" | "WHATSAPP_DEAD_LETTER" | "DB_SIZE";
+  type: "JOB_FAILED" | "WHATSAPP_DEAD_LETTER" | "STALE_MARKETING_FAILED" | "DB_SIZE";
   jobKey: string;
   message: string;
   details?: CronDetails;
@@ -126,20 +127,37 @@ function dailyDue(schedule: AutomationScheduleRow, now: Date, fallbackTime: stri
   return unfinished && now.getTime() - lastMs >= FAILED_RETRY_COOLDOWN_MS;
 }
 
-export function isScheduleDue(schedule: AutomationScheduleRow, now: Date): boolean {
+function hasActiveLease(row: AutomationScheduleRow, now: Date): boolean {
+  return row.locked_until !== null && new Date(row.locked_until).getTime() > now.getTime();
+}
+
+export function isScheduleDue(
+  schedule: AutomationScheduleRow,
+  now: Date,
+  allSchedules?: readonly AutomationScheduleRow[],
+): boolean {
   if (!schedule.is_enabled) return false;
-  if (schedule.locked_until && new Date(schedule.locked_until).getTime() > now.getTime()) return false;
+  if (hasActiveLease(schedule, now)) return false;
   const { date, time } = getIstParts(now);
 
   switch (schedule.job_key) {
     case "MORNING_CUTOFF": {
-      const runTime = normalizeTime(schedule.run_time_ist ?? "22:00:00");
+      const runTime = normalizeTime(schedule.run_time_ist ?? DEFAULT_MORNING_CUTOFF_RUN_TIME_IST);
       return time >= runTime && schedule.last_completed_delivery_date !== addDaysToIsoDate(date, 1);
     }
     case "SHIFT_SHEET_EXPORT": {
       const lastMs = schedule.last_run_at === null ? null : new Date(schedule.last_run_at).getTime();
-      const postCutoff = "22:05:00";
-      if (time >= postCutoff && (lastMs === null || lastMs < istInstantMs(date, postCutoff))) return true;
+      const cutoffRow = allSchedules?.find((s) => s.job_key === "MORNING_CUTOFF");
+      const cutoffTime = normalizeTime(cutoffRow?.run_time_ist ?? DEFAULT_MORNING_CUTOFF_RUN_TIME_IST);
+      if (time >= cutoffTime) {
+        // Evening post-cutoff export: only once MORNING_CUTOFF has stamped D+1, and once per completed cutoff.
+        if (!cutoffRow || cutoffRow.last_completed_delivery_date !== addDaysToIsoDate(date, 1)) return false;
+        const cutoffInstantMs = istInstantMs(date, cutoffTime);
+        const cutoffRunMs = cutoffRow.last_run_at === null ? Number.NaN : new Date(cutoffRow.last_run_at).getTime();
+        const gateMs = Number.isFinite(cutoffRunMs) ? Math.max(cutoffInstantMs, cutoffRunMs) : cutoffInstantMs;
+        return lastMs === null || lastMs < gateMs;
+      }
+      // Morning overwrite window (05:30 refresh) before the evening cutoff.
       const morning = normalizeTime(schedule.run_time_ist ?? "05:30:00");
       return time >= morning && (lastMs === null || lastMs < istInstantMs(date, morning));
     }
@@ -219,6 +237,17 @@ export async function executeSingleJob(
         details: output.details,
       });
     }
+    if (jobKey === "WHATSAPP_OUTBOX") {
+      const staleMarketing = output.details.stale_marketing_failed;
+      if (typeof staleMarketing === "number" && staleMarketing > 0) {
+        await raiseAlert(deps, {
+          type: "STALE_MARKETING_FAILED",
+          jobKey: "WHATSAPP_OUTBOX",
+          message: `${staleMarketing} stale MARKETING outbox message(s) were marked FAILED`,
+          details: output.details,
+        });
+      }
+    }
     if (output.details.db_size_alert === true) {
       await raiseAlert(deps, {
         type: "DB_SIZE",
@@ -255,16 +284,20 @@ export async function runScheduledTick(env: CronEnv, deps?: SchedulerDeps): Prom
   const now = clock();
   const { data, error } = await supabase.from("automation_schedules").select(SCHEDULE_COLUMNS);
   if (error) throw error;
-  const schedules = new Map(((data ?? []) as AutomationScheduleRow[]).map((s) => [s.job_key, s]));
+  const rows = (data ?? []) as AutomationScheduleRow[];
+  const schedules = new Map(rows.map((s) => [s.job_key, s]));
   const isDue = (key: CronJobKey): boolean => {
     const row = schedules.get(key);
-    return row !== undefined && isScheduleDue(row, now);
+    return row !== undefined && isScheduleDue(row, now, rows);
   };
+
+  // Never overlap heavy jobs across ticks: any active heavy lease defers every heavy job this tick.
+  const heavyLeaseActive = rows.some((row) => HEAVY_JOB_KEYS.has(row.job_key) && hasActiveLease(row, now));
 
   const light = LIGHT_JOBS.filter(isDue);
   const dueHeavy = HEAVY_PRIORITY.filter((k) => HEAVY_JOB_KEYS.has(k) && isDue(k));
-  const heavy = dueHeavy.slice(0, 1);
-  const skippedHeavyJobs = dueHeavy.slice(1);
+  const heavy = heavyLeaseActive ? [] : dueHeavy.slice(0, 1);
+  const skippedHeavyJobs = heavyLeaseActive ? dueHeavy : dueHeavy.slice(1);
 
   const toRun = [...light, ...heavy];
   const innerDeps: SchedulerDeps = { ...deps, supabase, now: clock };
