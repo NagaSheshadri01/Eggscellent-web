@@ -1,5 +1,5 @@
-Last Completed: Phase 4 Archived (M4.1–M4.11 verified, 29 RPCs, 1311/1311 tests passing)
-Active Files: .context/ARCHIVE.md, .context/MILESTONES.md, .context/CONVENTIONS.md, .context/CURRENT_STATE.md
-Next Step: Execute M5.1 (Phase 5 Admin Config Zod Schemas & GeoJSON Polygon / Address Re-Evaluation Helpers) in fresh Phase 5 chat
-Rejected Approaches: TypeScript 6.0.3 (TS2882 on CSS imports, pinned ^5.8.3); esbuild JSX in Vitest 5 (use oxc.jsx in .mts); [inbucket] in supabase/config.toml (removed for CLI v3); hardcoded APP_ENV/MAINTENANCE_MODE in wrangler.jsonc vars; literal overrides.postcss range (use "$postcss"); APP_ENV !== 'production' fail-open stub guards (use explicit allowlist); bare header/footer @media print hide rules (scope :not(.bill-of-supply-sheet *)); passing null for string | undefined generated RPC params (omit key); upsert: true deterministic POD keys (use per-attempt non-upsert keys + CAS); pre-RPC SELECT version checks (pass p_expected_version inside FOR UPDATE); premature CSP enforcement before Phase 6 (keep Report-Only until Staging verification)
+Last Completed: M5.1 (verified, pending commit; typecheck/lint/build pass, 1326/1326 tests)
+Active Files: src/shared/schemas/admin-config.ts, src/server/domain/geo.service.ts, tests/unit/admin-config-foundation.test.ts, .context/MILESTONES.md, .context/CURRENT_STATE.md
+Next Step: Execute M5.2 (Admin Catalog CRUD, Stock Toggles, Variant Archive/Migrate & WebP Photo Upload APIs)
+Rejected Approaches: None new (see CONVENTIONS.md Section 8)
 Blockers: None

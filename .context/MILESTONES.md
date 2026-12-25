@@ -12,7 +12,7 @@
 
 ## Active Phase: Phase 5 — Admin Config, Standalone Cron & Staging
 
-- [ ] **M5.1 — Phase 5 Admin Config Zod Schemas & GeoJSON Polygon / Address Re-Evaluation Helpers**
+- [x] **M5.1 — Phase 5 Admin Config Zod Schemas & GeoJSON Polygon / Address Re-Evaluation Helpers**
   - Create `src/shared/schemas/admin-config.ts` (strict `.strict()` Zod schemas for parent/variant catalog CRUD, stock toggles, variant archive + migration, service zone GeoJSON Polygon/MultiPolygon + Hub Pin, delivery slots with `MORNING_SUB` `cutoff_time = NULL` rule, separate `SUBSCRIPTION`/`ONE_TIME` fee configs with contiguous `slabs_json` from `0` ending `max_km: null`, CMS banners/caps/6 legal Markdown policies, append-only store legal profile, staff CRUD + customer `cod_blocked`, notification campaigns, and 7-job automation updates/manual run).
   - Extend `src/server/domain/geo.service.ts` with strict GeoJSON closed-ring validation (`>= 4` vertices, first coord === last coord, finite bounds) and synchronous keyset-paginated (`<= 500` rows/page) active-address `@turf/*` re-evaluation returning newly unserviceable active subscriber count (PRD-046, PRD-109, PRD-149).
   - Add unit tests in `tests/unit/admin-config-foundation.test.ts`.

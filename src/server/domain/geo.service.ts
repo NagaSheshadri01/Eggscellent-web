@@ -43,12 +43,15 @@ function assertRing(ring: unknown): void {
   const first = points[0] as number[];
   const last = points[points.length - 1] as number[];
   if (first[0] !== last[0] || first[1] !== last[1]) invalid('Polygon rings must be closed.');
+  const distinct = new Set(points.slice(0, -1).map((p) => `${(p as number[])[0]},${(p as number[])[1]}`));
+  if (distinct.size < 3) invalid('Polygon rings must have at least 3 distinct vertices.');
 }
 
 export function validateServiceZoneGeometry(polygonGeoJson: unknown, hubLat: number, hubLng: number): ZonePolygon {
   if (!isFiniteNumber(hubLat) || hubLat < -90 || hubLat > 90 || !isFiniteNumber(hubLng) || hubLng < -180 || hubLng > 180) {
     invalid('Hub coordinates are invalid.');
   }
+  if (hubLat === 0 && hubLng === 0) invalid('Hub coordinates (0, 0) are not a valid location.');
   const geo = polygonGeoJson as { type?: unknown; coordinates?: unknown } | null;
   if (!geo || typeof geo !== 'object' || !Array.isArray(geo.coordinates)) {
     return invalid('Zone geometry must be a GeoJSON Polygon or MultiPolygon.');
@@ -108,4 +111,120 @@ export async function assertServiceableCoordinates(
     throw new HttpError(422, 'OUT_OF_SERVICE_AREA', 'This location is outside our current Alwal and Kompally service coverage.');
   }
   return result;
+}
+
+export const GEO_REEVAL_MAX_BATCH_SIZE = 500 as const;
+const GEO_REEVAL_MAX_PAGES = 200;
+
+export interface AddressReevaluationSummary {
+  totalEvaluated: number;
+  updatedCount: number;
+  serviceableCount: number;
+  unserviceableCount: number;
+  newlyUnserviceableAddressCount: number;
+  newlyUnserviceableActiveSubscriberCount: number;
+  affectedSubscriberUserIds: string[];
+}
+
+const chunk = <T>(items: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+async function findActiveSubscribersForAddresses(addressIds: readonly string[]): Promise<string[]> {
+  const db = getAdminClient();
+  const userIds = new Set<string>();
+  for (const ids of chunk(addressIds, GEO_REEVAL_MAX_BATCH_SIZE)) {
+    const { data, error } = await db.from('users').select('id').in('subscription_address_id', ids);
+    if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to resolve affected subscribers.');
+    for (const u of data ?? []) userIds.add(u.id);
+  }
+  const active = new Set<string>();
+  for (const ids of chunk([...userIds], GEO_REEVAL_MAX_BATCH_SIZE)) {
+    const { data, error } = await db.from('subscriptions').select('user_id').eq('status', 'ACTIVE').in('user_id', ids);
+    if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to resolve affected subscribers.');
+    for (const s of data ?? []) active.add(s.user_id);
+  }
+  return [...active].sort();
+}
+
+/** Re-evaluates every non-deleted address against active zones via keyset pagination (<= 500 rows/page). */
+export async function reevaluateAllActiveAddresses(options: { pageSize?: number } = {}): Promise<AddressReevaluationSummary> {
+  const requested = options.pageSize;
+  const pageSize =
+    typeof requested === 'number' && Number.isFinite(requested)
+      ? Math.min(GEO_REEVAL_MAX_BATCH_SIZE, Math.max(1, Math.floor(requested)))
+      : GEO_REEVAL_MAX_BATCH_SIZE;
+  const db = getAdminClient();
+
+  const { data: zones, error: zoneError } = await db
+    .from('service_zones')
+    .select('id, name, hub_lat, hub_lng, polygon_geojson')
+    .eq('is_active', true);
+  if (zoneError) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to load service zones.');
+  const activeZones = zones ?? [];
+
+  let totalEvaluated = 0;
+  let updatedCount = 0;
+  let serviceableCount = 0;
+  let unserviceableCount = 0;
+  const newlyUnserviceable: string[] = [];
+  let cursor: string | null = null;
+
+  for (let page = 0; ; page += 1) {
+    if (page >= GEO_REEVAL_MAX_PAGES) {
+      throw new HttpError(500, 'INTERNAL_ERROR', 'Address re-evaluation exceeded its page safety ceiling.');
+    }
+    let query = db
+      .from('addresses')
+      .select('id, lat, lng, is_serviceable, service_zone_id, distance_km')
+      .eq('is_deleted', false)
+      .order('id', { ascending: true })
+      .limit(pageSize);
+    if (cursor !== null) query = query.gt('id', cursor);
+    const { data: rows, error } = await query;
+    if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to load addresses for re-evaluation.');
+    const batch = rows ?? [];
+
+    for (const row of batch) {
+      totalEvaluated += 1;
+      const result = evaluatePointAgainstZones(row.lat, row.lng, activeZones);
+      const currentKm = Number(row.distance_km);
+      let patch: { is_serviceable: boolean; service_zone_id: string | null; distance_km?: number } | null = null;
+      if (result.serviceable) {
+        serviceableCount += 1;
+        if (!row.is_serviceable || row.service_zone_id !== result.serviceZoneId || currentKm !== result.distanceKm) {
+          patch = { is_serviceable: true, service_zone_id: result.serviceZoneId, distance_km: result.distanceKm };
+        }
+      } else {
+        unserviceableCount += 1;
+        if (row.is_serviceable || row.service_zone_id !== null) {
+          patch = { is_serviceable: false, service_zone_id: null }; // distance_km stays NOT NULL >= 0
+          if (row.is_serviceable) newlyUnserviceable.push(row.id);
+        }
+      }
+      if (patch) {
+        const { error: updateError } = await db.from('addresses').update(patch).eq('id', row.id);
+        if (updateError) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to update address serviceability.');
+        updatedCount += 1;
+      }
+    }
+
+    if (batch.length < pageSize) break;
+    cursor = batch[batch.length - 1]!.id;
+  }
+
+  const affectedSubscriberUserIds =
+    newlyUnserviceable.length > 0 ? await findActiveSubscribersForAddresses(newlyUnserviceable) : [];
+
+  return {
+    totalEvaluated,
+    updatedCount,
+    serviceableCount,
+    unserviceableCount,
+    newlyUnserviceableAddressCount: newlyUnserviceable.length,
+    newlyUnserviceableActiveSubscriberCount: affectedSubscriberUserIds.length,
+    affectedSubscriberUserIds,
+  };
 }
