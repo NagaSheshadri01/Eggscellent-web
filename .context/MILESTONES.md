@@ -46,7 +46,7 @@
   - Build `SUPER_ADMIN`-only pages (line-1 `requireRole(['SUPER_ADMIN'])` stealth guards): `/admin/staff` (Staff/Rider CRUD, audited PIN Reveal modal, customer `cod_blocked`), `/admin/deletions` (blocker summary + mandatory 14-day PG refund/debit warning banner per PRD-050), `/admin/campaigns` (filter builder, SKU pre-filter, WhatsApp cost preview, SQL fan-out send), and `/admin/automation` (all 7 job control cards with `last_run_at`/`last_status`/`last_error`, `WHATSAPP_OUTBOX` dead-letter badge, `DB_HYGIENE_CLEANUP` size badge, `MORNING_CUTOFF` `target_delivery_date` Run Now).
   - Add component unit tests in `tests/unit/admin-ops-tools-ui.test.tsx`.
 
-- [ ] **M5.8 — Decoupled Standalone Cron Worker (`cron-worker/`) Full 7-Job Engine**
+- [x] **M5.8 — Decoupled Standalone Cron Worker (`cron-worker/`) Full 7-Job Engine**
   - Implement all 7 jobs in `cron-worker/src/` (`MORNING_CUTOFF` keyset batching + 5-min lease, `PG_EXPIRY`, `POD_CLEANUP` `<= 50` deletes/tick skipping open `DISPUTED_HOLD`, `WHATSAPP_OUTBOX` via `rpc_claim_outbox_batch` + max 4 parallel sends using Stub provider until Phase 6, `SHIFT_SHEET_EXPORT`, `DB_HYGIENE_CLEANUP` + 350 MB alert check, `CAMPAIGN_DISPATCHER`), `*/2 * * * *` scheduler enforcing at most 1 heavy job per tick + `MAINTENANCE_MODE = FULL` short-circuit, and `CronWorkerEntrypoint.runJob` for Admin Service Binding triggers (PRD-048, PRD-065, PRD-073, PRD-176).
   - Verify `cron-worker/` unit tests, `npx tsc --noEmit`, and `npx wrangler deploy --dry-run`.
 

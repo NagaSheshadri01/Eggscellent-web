@@ -1,44 +1,17 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import type { CronEnv, CronJobKey, CronRunResult } from "./jobs";
+import { executeSingleJob, runScheduledTick } from "./scheduler";
 
-export type MaintenanceMode = "OFF" | "STOREFRONT" | "FULL";
-
-export interface CronEnv {
-  APP_ENV: string;
-  MAINTENANCE_MODE: MaintenanceMode;
-}
-
-export type CronJobKey = string;
-
-export type CronRunResult =
-  | { ok: false; skipped: true; reason: "MAINTENANCE_MODE_FULL" }
-  | { ok: true; skipped: false; jobKey: CronJobKey; executedAt: string };
+export type { CronEnv, CronJobKey, CronRunResult } from "./jobs";
 
 export class CronWorkerEntrypoint extends WorkerEntrypoint<CronEnv> {
-  async runJob(
-    jobKey: CronJobKey,
-    options?: { targetDeliveryDate?: string },
-  ): Promise<CronRunResult> {
-    void options;
-    if (this.env.MAINTENANCE_MODE === "FULL") {
-      return { ok: false, skipped: true, reason: "MAINTENANCE_MODE_FULL" };
-    }
-    return {
-      ok: true,
-      skipped: false,
-      jobKey,
-      executedAt: new Date().toISOString(),
-    };
+  async runJob(jobKey: CronJobKey, options?: { targetDeliveryDate?: string }): Promise<CronRunResult> {
+    return executeSingleJob(this.env, jobKey, options);
   }
 }
 
 export default {
-  async scheduled(
-    _controller: ScheduledController,
-    env: CronEnv,
-    _ctx: ExecutionContext,
-  ): Promise<void> {
-    if (env.MAINTENANCE_MODE === "FULL") {
-      return;
-    }
+  async scheduled(_controller: ScheduledController, env: CronEnv, _ctx: ExecutionContext): Promise<void> {
+    await runScheduledTick(env);
   },
 };
