@@ -1,8 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const stagingSmoke = process.env.E2E_MODE === 'staging-smoke';
+
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/*.spec.ts',
+  globalSetup: './tests/e2e/global-setup.ts',
+  // Staging CI runs only unauthenticated storefront/policy/Stealth-404 checks (dev_otp + Turnstile stay fail-closed).
+  ...(stagingSmoke ? { grep: /@staging-smoke/ } : {}),
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,

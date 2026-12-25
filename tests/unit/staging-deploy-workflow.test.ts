@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import playwrightConfig from "../../playwright.config";
+import { createMinimalValidJpegBuffer, createMinimalValidWebpBuffer } from "../e2e/helpers";
 
 const root = resolve(__dirname, "../..");
 const workflow = readFileSync(resolve(root, ".github/workflows/deploy-staging.yml"), "utf8");
@@ -85,10 +86,24 @@ describe("playwright config", () => {
     expect(desktop?.use?.viewport).toEqual({ width: 1280, height: 800 });
     expect(mobile?.use?.viewport).toEqual({ width: 375, height: 812 });
   });
+
+  it("wires role storageState globalSetup and staging-smoke grep gating", () => {
+    const configText = readFileSync(resolve(root, "playwright.config.ts"), "utf8");
+    expect(playwrightConfig.globalSetup).toBeTruthy();
+    expect(configText).toContain("globalSetup: './tests/e2e/global-setup.ts'");
+    expect(configText).toContain("process.env.E2E_MODE === 'staging-smoke'");
+    expect(configText).toContain("grep: /@staging-smoke/");
+    expect(configText).toContain("process.env.E2E_START_SERVER === '1'");
+  });
 });
 
 describe("Suite 5 Playwright E2E static hygiene", () => {
-  const e2eFiles = ["helpers.ts", "storefront-commerce.spec.ts", "delivery-and-admin.spec.ts"].map((name) => ({
+  const e2eFiles = [
+    "global-setup.ts",
+    "helpers.ts",
+    "storefront-commerce.spec.ts",
+    "delivery-and-admin.spec.ts",
+  ].map((name) => ({
     name,
     text: readFileSync(resolve(root, "tests/e2e", name), "utf8"),
   }));
@@ -100,13 +115,38 @@ describe("Suite 5 Playwright E2E static hygiene", () => {
       expect(text, name).not.toMatch(/\bas any\b/);
       expect(text, name).not.toContain("@ts-ignore");
       expect(text, name).not.toContain("@ts-expect-error");
+      expect(text, name).not.toContain("/api/admin/users");
+    }
+  });
+
+  it("logs in once per role in globalSetup and skips OTP for staging smoke", () => {
+    const setup = e2eFiles.find((f) => f.name === "global-setup.ts")?.text ?? "";
+    expect(setup).toContain("chromium.launch()");
+    expect(setup).toContain("E2E_SKIP_AUTH_SETUP");
+    expect(setup).toContain('{ cookies: [], origins: [] }');
+    expect(setup).toContain("storageState({ path })");
+    expect(setup).toContain("recursive: true");
+    for (const spec of ["storefront-commerce.spec.ts", "delivery-and-admin.spec.ts"]) {
+      const text = e2eFiles.find((f) => f.name === spec)?.text ?? "";
+      expect(text, spec).not.toMatch(/loginCustomerViaDevOtp\(|loginStaffWithPin\(/);
+      expect(text, spec).toContain("@staging-smoke");
     }
   });
 
   it("covers the PRD-184 critical markers", () => {
     for (const marker of [
       "emulateMedia({ media: 'print' })",
-      "page.route('**/*openfreemap*'",
+      "page.route(/openfreemap\\.org/i",
+      "/api/checkout/one-time",
+      "/api/admin/staff",
+      "@staging-smoke",
+      "E2E_AUTH_STATES",
+      "attachConsoleErrorCollector",
+      "assertTouchTargetsMin44px",
+      "shift-sheet",
+      "EG/",
+      "toBeDisabled()",
+      "exact: true",
       'capture="environment"',
       "createMinimalValidJpegBuffer",
       "STAFF_PIN_REVEALED",
@@ -128,5 +168,28 @@ describe("Suite 5 Playwright E2E static hygiene", () => {
     ]) {
       expect(all, job).toContain(job);
     }
+  });
+});
+
+describe("Suite 5 decodable binary fixtures", () => {
+  const hasMarker = (buf: Buffer, marker: number) => buf.includes(Buffer.from([0xff, marker]));
+
+  it("JPEG is a complete baseline JFIF stream", () => {
+    const jpeg = createMinimalValidJpegBuffer();
+    expect([...jpeg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    expect([...jpeg.subarray(-2)]).toEqual([0xff, 0xd9]);
+    expect(jpeg.subarray(6, 11).toString("latin1")).toBe("JFIF\0");
+    for (const marker of [0xdb, 0xc0, 0xc4, 0xda]) expect(hasMarker(jpeg, marker), marker.toString(16)).toBe(true);
+    expect(jpeg.indexOf(Buffer.from([0xff, 0xc4]))).toBeLessThan(jpeg.indexOf(Buffer.from([0xff, 0xda])));
+  });
+
+  it("WebP is a small lossless VP8L RIFF container", () => {
+    const webp = createMinimalValidWebpBuffer();
+    expect(webp.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(webp.subarray(8, 12).toString("ascii")).toBe("WEBP");
+    expect(webp.subarray(12, 16).toString("ascii")).toBe("VP8L");
+    expect(webp.readUInt32LE(4)).toBe(webp.length - 8);
+    expect(webp[20]).toBe(0x2f);
+    expect(webp.length).toBeLessThanOrEqual(150 * 1024);
   });
 });
