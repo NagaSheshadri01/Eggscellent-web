@@ -1,0 +1,66 @@
+name: Daily Encrypted Database Backup
+
+on:
+  schedule:
+    - cron: '30 22 * * *' # 4:00 AM IST = 22:30 UTC daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_DB_POOLER_URL: ${{ secrets.SUPABASE_DB_POOLER_URL }}
+      AGE_PUBLIC_KEY: ${{ secrets.AGE_PUBLIC_KEY }}
+    steps:
+      - name: Validate secrets
+        run: |
+          if [ -z "$SUPABASE_DB_POOLER_URL" ] || [ -z "$AGE_PUBLIC_KEY" ]; then
+            echo "::error::SUPABASE_DB_POOLER_URL and AGE_PUBLIC_KEY must be set"
+            exit 1
+          fi
+          # IPv4 Supavisor Session Pooler (port 5432) only; never the IPv6 direct host.
+          if ! printf '%s' "$SUPABASE_DB_POOLER_URL" | grep -Eq '@[^/?]+:5432(/|\?|$)'; then
+            echo "::error::SUPABASE_DB_POOLER_URL must target the Session Pooler on port 5432"
+            exit 1
+          fi
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client age
+
+      - name: Prepare filenames
+        run: |
+          mkdir -p backups
+          STAMP="$(date -u +%Y-%m-%d-%H%M%SZ)"
+          echo "RAW_DUMP=backups/eggscellent-${STAMP}.dump" >> "$GITHUB_ENV"
+          echo "ENC_DUMP=backups/eggscellent-${STAMP}.dump.age" >> "$GITHUB_ENV"
+
+      - name: Dump database
+        run: |
+          pg_dump --format=custom --schema=public --no-owner --no-privileges --file "$RAW_DUMP" "$SUPABASE_DB_POOLER_URL"
+          test -s "$RAW_DUMP"
+
+      - name: Encrypt dump
+        run: |
+          age -r "$AGE_PUBLIC_KEY" -o "$ENC_DUMP" "$RAW_DUMP"
+          test -s "$ENC_DUMP"
+
+      - name: Delete unencrypted dump
+        run: rm -f "$RAW_DUMP"
+
+      # Phase 6 Launch adds Cloudflare R2 `eggscellent-backups-private` upload (30-day R2 Bucket Lock + 31-day lifecycle delete rule).
+      # PRD-170 restore requires re-running supabase/migrations/lockdown.sql.
+      - name: Upload encrypted artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-db-backup
+          path: ${{ env.ENC_DUMP }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Cleanup unencrypted dump
+        if: always()
+        run: rm -f backups/*.dump

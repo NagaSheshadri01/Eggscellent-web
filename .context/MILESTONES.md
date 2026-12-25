@@ -50,7 +50,7 @@
   - Implement all 7 jobs in `cron-worker/src/` (`MORNING_CUTOFF` keyset batching + 5-min lease, `PG_EXPIRY`, `POD_CLEANUP` `<= 50` deletes/tick skipping open `DISPUTED_HOLD`, `WHATSAPP_OUTBOX` via `rpc_claim_outbox_batch` + max 4 parallel sends using Stub provider until Phase 6, `SHIFT_SHEET_EXPORT`, `DB_HYGIENE_CLEANUP` + 350 MB alert check, `CAMPAIGN_DISPATCHER`), `*/2 * * * *` scheduler enforcing at most 1 heavy job per tick + `MAINTENANCE_MODE = FULL` short-circuit, and `CronWorkerEntrypoint.runJob` for Admin Service Binding triggers (PRD-048, PRD-065, PRD-073, PRD-176).
   - Verify `cron-worker/` unit tests, `npx tsc --noEmit`, and `npx wrangler deploy --dry-run`.
 
-- [ ] **M5.9 — Sentry Observability, Capacity Alerts & Daily Encrypted `pg_dump`/age Backup Pipeline**
+- [x] **M5.9 — Sentry Observability, Capacity Alerts & Daily Encrypted `pg_dump`/age Backup Pipeline**
   - Wire redacted Sentry error/alert reporting into both the Web Worker and `cron-worker/` covering 5xx errors, cron failures, stale/dead-letter `FAILED > 10` outbox alerts, daily OTP `> 500`, DB size `>= 350 MB`, and POD storage `>= 700 MB` (PRD-164, PRD-177).
   - Create `.github/workflows/daily-backup.yml` (4:00 AM IST over IPv4 Supavisor port 5432, `pg_dump --format=custom --schema=public --no-owner --no-privileges`, `age` asymmetric public-key encryption, UTC filename, 7-day GitHub Artifacts retention in Staging ready for Phase 6 R2 bucket lock, PRD-169).
   - Add unit tests in `tests/unit/observability-and-backup.test.ts`.

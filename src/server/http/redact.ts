@@ -1,5 +1,6 @@
 import 'server-only';
 import { maskIndianPhone, normalizeIndianPhone } from "../../shared/utils/phone";
+import { captureServerException } from "./sentry";
 
 const REDACTED = "[REDACTED]";
 const MAX_DEPTH = 8;
@@ -20,11 +21,18 @@ const PHONE_KEYS = new Set(["phone", "mobile"]);
 
 function scrubString(value: string): string {
   return value
+    .replace(/\bAuthorization\s*[:=]\s*(?:Bearer|Basic)?\s*[A-Za-z0-9._~+/=-]+/gi, `Authorization: ${REDACTED}`)
+    .replace(
+      /\b(otp|dev_otp|pin|password|passcode|secret|api[_-]?key|token|flat_floor|building_street|landmark|address_line)\b(["']?\s*[:=]\s*["']?)[^\s"',;&}]+/gi,
+      `$1$2${REDACTED}`,
+    )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`)
     .replace(/((?:__Host-)?eg_(?:session|pin_gate))=[^;,\s"']+/g, `$1=${REDACTED}`)
     .replace(/\bv1:[A-Za-z0-9+/_=-]+:[A-Za-z0-9+/_=-]+/g, REDACTED)
     .replace(/\+91[6-9]\d{9}/g, (phone) => maskIndianPhone(phone));
 }
+
+export const redactString = (value: string): string => scrubString(value);
 
 function redactEntry(key: string, value: unknown, seen: Set<object>, depth: number): unknown {
   const normalized = normalizeKey(key);
@@ -98,4 +106,13 @@ function write(level: "info" | "warn" | "error", message: string, context?: unkn
 
 export const logInfo = (message: string, context?: unknown): void => write("info", message, context);
 export const logWarn = (message: string, context?: unknown): void => write("warn", message, context);
-export const logError = (message: string, context?: unknown): void => write("error", message, context);
+export const logError = (message: string, error?: unknown, context?: Record<string, unknown>): void => {
+  write("error", message, error === undefined ? context : context === undefined ? error : { error, ...context });
+  if (process.env.SENTRY_DSN) {
+    try {
+      void captureServerException(message, error, context).catch(() => undefined);
+    } catch {
+      // Observability must never break request handling.
+    }
+  }
+};
