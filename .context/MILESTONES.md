@@ -37,7 +37,7 @@
   - Create `/api/admin/campaigns`, `/api/admin/campaigns/[id]/send`, `/api/admin/automation`, `/api/admin/automation/[job_key]`, and `/api/admin/automation/[job_key]/run`.
   - Add unit tests in `tests/unit/admin-campaigns-automation-api.test.ts`.
 
-- [ ] **M5.6 — Admin Catalog & Settings UI (`/admin/catalog`, `/admin/settings`)**
+- [x] **M5.6 — Admin Catalog & Settings UI (`/admin/catalog`, `/admin/settings`)**
   - Update `src/app/admin/layout.tsx` Control Room navigation with role-gated links (`/admin/catalog` for Staff & Super Admin; `/admin/settings`, `/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation` strictly for `SUPER_ADMIN`).
   - Build `/admin/catalog` (`OPERATIONS_STAFF` stock-toggle view vs. `SUPER_ADMIN` full CRUD, WebP `<= 150 KB` compressed photo upload, subscriber count + 1-click Campaign shortcut, variant archive/migrate modal) and `/admin/settings` (`SUPER_ADMIN`-only Service Zones editor + unserviceable subscriber banner, Slots, Contiguous Fee Slabs, CMS & 6 Legal Policies, Append-Only Legal Profile history).
   - Add component unit tests in `tests/unit/admin-catalog-settings-ui.test.tsx`.

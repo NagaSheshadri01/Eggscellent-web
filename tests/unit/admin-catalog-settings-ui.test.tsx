@@ -6,6 +6,11 @@ const h = vi.hoisted(() => ({
   notFoundSentinel: new Error('NEXT_NOT_FOUND'),
   session: { role: 'CUSTOMER', fullName: 'Test Operator' } as { role: string; fullName: string },
   listAdminCatalog: vi.fn(),
+  listAdminServiceZones: vi.fn(),
+  listAdminDeliverySlots: vi.fn(),
+  listAdminFeeConfigs: vi.fn(),
+  listAdminCmsSettings: vi.fn(),
+  listStoreLegalProfiles: vi.fn(),
 }));
 
 vi.mock('@/server/auth/guards', () => ({
@@ -15,8 +20,17 @@ vi.mock('@/server/auth/guards', () => ({
   }),
 }));
 vi.mock('@/server/domain/admin-catalog.service', () => ({ listAdminCatalog: h.listAdminCatalog }));
+vi.mock('@/server/domain/admin-settings.service', () => ({
+  listAdminServiceZones: h.listAdminServiceZones,
+  listAdminDeliverySlots: h.listAdminDeliverySlots,
+  listAdminFeeConfigs: h.listAdminFeeConfigs,
+  listAdminCmsSettings: h.listAdminCmsSettings,
+  listStoreLegalProfiles: h.listStoreLegalProfiles,
+}));
+vi.mock('next/dynamic', () => ({ default: () => () => null }));
 
 import AdminCatalogPage from '@/app/admin/catalog/page';
+import AdminSettingsPage from '@/app/admin/settings/page';
 import AdminLayout from '@/app/admin/layout';
 import {
   AdminCatalogClient,
@@ -28,6 +42,15 @@ import {
   filterMigrationTargets,
 } from '@/components/admin/AdminCatalogClient';
 import type { CatalogParent, CatalogVariant } from '@/components/admin/AdminCatalogClient';
+import {
+  CmsPoliciesSection,
+  DeliverySlotsSection,
+  FeeConfigsSection,
+  LegalProfilesSection,
+  ServiceZonesSection,
+  ZoneReevaluationBanner,
+} from '@/components/admin/AdminSettingsClient';
+import { buildClosedPolygonFromVertices } from '@/components/map/ServiceZoneEditorMap';
 
 const variant = (over: Record<string, unknown>): CatalogVariant =>
   ({
@@ -76,6 +99,7 @@ const parent = parentWith([variant({}), variant({ id: 'v-2', label: 'Tray of 12'
 beforeEach(() => {
   h.session = { role: 'CUSTOMER', fullName: 'Test Operator' };
   h.listAdminCatalog.mockReset();
+  for (const fn of [h.listAdminServiceZones, h.listAdminDeliverySlots, h.listAdminFeeConfigs, h.listAdminCmsSettings, h.listStoreLegalProfiles]) fn.mockReset();
 });
 
 describe('AdminLayout Phase 5 navigation', () => {
@@ -226,5 +250,199 @@ describe('compressProductWebp', () => {
   it('rejects output larger than 150 KB', async () => {
     const compressor = vi.fn(async (_f: File, _o: Record<string, unknown>) => new Blob([new Uint8Array(MAX_PRODUCT_WEBP_BYTES + 1)], { type: 'image/webp' }));
     await expect(compressProductWebp(input, compressor)).rejects.toThrow(/150 KB/);
+  });
+});
+
+/* ───────────────────────── M5.6b: /admin/settings ───────────────────────── */
+
+const slotRow = (over: Record<string, unknown>) =>
+  ({
+    id: 's-1',
+    name: 'Morning Run',
+    slot_type: 'MORNING_SUB',
+    window_start: '06:00:00',
+    window_end: '08:00:00',
+    cutoff_time: null,
+    is_express: false,
+    express_modifier_type: 'NONE',
+    express_modifier_paise: 0,
+    is_active: true,
+    sort_order: 1,
+    ...over,
+  }) as never;
+
+const feeRow = (scope: string, slabs: unknown[]) =>
+  ({
+    id: `f-${scope}`,
+    applies_to: scope,
+    mov_free_above_paise: 29900,
+    grace_buffer_km: 0.5,
+    pricing_mode: 'SLABS',
+    base_fee_paise: 0,
+    per_km_fee_paise: 0,
+    slabs_json: slabs,
+  }) as never;
+
+describe('AdminSettingsPage', () => {
+  it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'])('%s gets notFound() before any loader runs', async (role) => {
+    h.session = { role, fullName: 'x' };
+    await expect(AdminSettingsPage()).rejects.toBe(h.notFoundSentinel);
+    for (const fn of [h.listAdminServiceZones, h.listAdminDeliverySlots, h.listAdminFeeConfigs, h.listAdminCmsSettings, h.listStoreLegalProfiles]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+
+  it('SUPER_ADMIN loads all 5 datasets and renders cleanly', async () => {
+    h.session = { role: 'SUPER_ADMIN', fullName: 'Boss' };
+    h.listAdminServiceZones.mockResolvedValue({
+      zones: [{ id: 'z-1', name: 'Alwal Zone', is_active: true, hub_lat: 17.5, hub_lng: 78.5, polygon_geojson: {} }],
+    });
+    h.listAdminDeliverySlots.mockResolvedValue({ slots: [] });
+    h.listAdminFeeConfigs.mockResolvedValue({ fee_configs: [] });
+    h.listAdminCmsSettings.mockResolvedValue({ settings: [] });
+    h.listStoreLegalProfiles.mockResolvedValue({ profiles: [], active_profile_id: null });
+    const html = renderToStaticMarkup(await AdminSettingsPage());
+    for (const fn of [h.listAdminServiceZones, h.listAdminDeliverySlots, h.listAdminFeeConfigs, h.listAdminCmsSettings, h.listStoreLegalProfiles]) {
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+    expect(html).toContain('Alwal Zone');
+    for (const tab of ['Zones', 'Delivery Slots', 'Delivery Fees', 'Store Legal Profiles']) expect(html).toContain(tab);
+  });
+});
+
+describe('buildClosedPolygonFromVertices', () => {
+  it('closes >= 3 distinct vertices', () => {
+    const polygon = buildClosedPolygonFromVertices([[78.1, 17.1], [78.2, 17.1], [78.2, 17.2]]);
+    const ring = polygon?.coordinates[0] ?? [];
+    expect(polygon?.type).toBe('Polygon');
+    expect(ring.length).toBeGreaterThanOrEqual(4);
+    expect(ring[0]).toEqual(ring[ring.length - 1]);
+  });
+
+  it('returns null for fewer than 3 distinct vertices', () => {
+    expect(buildClosedPolygonFromVertices([])).toBeNull();
+    expect(buildClosedPolygonFromVertices([[78.1, 17.1], [78.2, 17.1]])).toBeNull();
+    expect(buildClosedPolygonFromVertices([[78.1, 17.1], [78.1, 17.1], [78.2, 17.1]])).toBeNull();
+  });
+});
+
+describe('ServiceZonesSection / ZoneReevaluationBanner', () => {
+  const summary = (n: number) =>
+    ({
+      totalEvaluated: 321,
+      updatedCount: 12,
+      serviceableCount: 300,
+      unserviceableCount: 21,
+      newlyUnserviceableAddressCount: n,
+      newlyUnserviceableActiveSubscriberCount: n,
+      affectedSubscriberUserIds: [],
+    }) as never;
+
+  it('shows totals and the exact unserviceable subscriber count when > 0', () => {
+    const html = renderToStaticMarkup(<ZoneReevaluationBanner reevaluation={summary(7)} />);
+    expect(html).toContain('Total evaluated: 321');
+    expect(html).toContain('Updated: 12');
+    expect(html).toContain('7 active subscribers now have');
+    expect(html).toContain('role="alert"');
+  });
+
+  it('omits the warning when the count is 0', () => {
+    const html = renderToStaticMarkup(<ZoneReevaluationBanner reevaluation={summary(0)} />);
+    expect(html).toContain('Total evaluated: 321');
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it('lists zones with badge, hub and edit button', () => {
+    const zones = [{ id: 'z-1', name: 'Alwal Zone', is_active: false, hub_lat: 17.5, hub_lng: 78.5, polygon_geojson: {} }] as never;
+    const html = renderToStaticMarkup(<ServiceZonesSection zones={zones} />);
+    expect(html).toContain('Alwal Zone');
+    expect(html).toContain('Inactive');
+    expect(html).toContain('17.5, 78.5');
+    expect(html).toContain('Edit');
+  });
+});
+
+describe('DeliverySlotsSection & FeeConfigsSection', () => {
+  it('renders MORNING_SUB cutoff NULL indicator and window', () => {
+    const html = renderToStaticMarkup(
+      <DeliverySlotsSection
+        slots={[slotRow({}), slotRow({ id: 's-2', name: 'Express', slot_type: 'ONE_TIME', cutoff_time: '10:00:00', is_express: true, express_modifier_type: 'SURCHARGE', express_modifier_paise: 2000 })]}
+      />,
+    );
+    expect(html).toContain('None (Morning Cutoff)');
+    expect(html).toContain('06:00–08:00');
+    expect(html).toContain('10:00');
+    expect(html).toContain('Express SURCHARGE ₹20.00');
+  });
+
+  it('renders both fee matrices and no warning for valid slabs', () => {
+    const valid = [{ min_km: 0, max_km: 3, fee_paise: 2000 }, { min_km: 3, max_km: null, fee_paise: 4000 }];
+    const html = renderToStaticMarkup(<FeeConfigsSection feeConfigs={[feeRow('SUBSCRIPTION', valid), feeRow('ONE_TIME', valid)]} />);
+    expect(html).toContain('data-scope="SUBSCRIPTION"');
+    expect(html).toContain('data-scope="ONE_TIME"');
+    expect(html).toContain('Add Slab');
+    expect(html).toContain('Remove Slab');
+    expect(html).not.toContain('Slab validation');
+  });
+
+  it('warns inline on a slab gap', () => {
+    const gap = [{ min_km: 0, max_km: 3, fee_paise: 2000 }, { min_km: 4, max_km: null, fee_paise: 4000 }];
+    const html = renderToStaticMarkup(<FeeConfigsSection feeConfigs={[feeRow('SUBSCRIPTION', gap), feeRow('ONE_TIME', gap)]} />);
+    expect(html).toContain('Slab validation: Slabs must be contiguous');
+  });
+
+  it('warns inline on a missing open-ended tail', () => {
+    const closed = [{ min_km: 0, max_km: 3, fee_paise: 2000 }, { min_km: 3, max_km: 6, fee_paise: 4000 }];
+    const html = renderToStaticMarkup(<FeeConfigsSection feeConfigs={[feeRow('SUBSCRIPTION', closed), feeRow('ONE_TIME', closed)]} />);
+    expect(html).toContain('Final slab must be open-ended');
+  });
+});
+
+describe('CmsPoliciesSection', () => {
+  const policy = (markdown: string) =>
+    ({ key: 'policy:privacy', value_json: { slug: 'privacy', title: 'Privacy', version: '1.0', effective_date: '2026-01-01', markdown } }) as never;
+
+  it('offers all 6 policy slugs and the structured settings forms', () => {
+    const html = renderToStaticMarkup(<CmsPoliciesSection cmsSettings={[]} />);
+    for (const slug of ['privacy', 'terms', 'shipping', 'refund-policy', 'wallet-subscriptions', 'grievance']) {
+      expect(html).toContain(`value="${slug}"`);
+    }
+    for (const key of ['wallet_caps', 'cod_limits', 'consumer_care_profile', 'cms_banners']) expect(html).toContain(`data-setting="${key}"`);
+  });
+
+  it('strips <script> in the SafeMarkdown preview', () => {
+    const html = renderToStaticMarkup(<CmsPoliciesSection cmsSettings={[policy('# Heading\n\n<script>alert(1)</script>Safe text')]} />);
+    const preview = html.slice(html.indexOf('data-preview'));
+    expect(preview).toContain('Heading');
+    expect(preview).toContain('Safe text');
+    expect(html).not.toContain('<script');
+    expect(preview).not.toContain('alert(1)');
+  });
+});
+
+describe('LegalProfilesSection', () => {
+  const profile = (id: number) =>
+    ({
+      id,
+      legal_name: `Legal ${id}`,
+      trade_name: 'Eggscellent',
+      gstin: '36ABCDE1234F1Z5',
+      fssai_number: '12345678901234',
+      address_text: 'Alwal, Hyderabad',
+      state_code: '36',
+      effective_from: '2026-01-01T00:00:00Z',
+    }) as never;
+
+  it('shows the append-only notice, one Active badge, no row Edit/Delete, and the append form', () => {
+    const html = renderToStaticMarkup(<LegalProfilesSection profiles={[profile(2), profile(1)]} activeProfileId={2} />);
+    expect(html).toContain('strictly append-only');
+    expect(html).toContain('historical Bills of Supply remain immutable');
+    expect(html.match(/>Active</g)).toHaveLength(1);
+    const row2 = html.slice(html.indexOf('data-profile-id="2"'), html.indexOf('data-profile-id="1"'));
+    expect(row2).toContain('Active');
+    const tableHtml = html.slice(html.indexOf('<tbody>'), html.indexOf('</tbody>'));
+    expect(tableHtml).not.toMatch(/Edit|Delete|<button/);
+    expect(html).toContain('Append New Legal Profile');
+    expect(html).toContain('Legal 1');
   });
 });
