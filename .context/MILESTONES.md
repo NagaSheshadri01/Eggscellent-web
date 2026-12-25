@@ -55,7 +55,7 @@
   - Create `.github/workflows/daily-backup.yml` (4:00 AM IST over IPv4 Supavisor port 5432, `pg_dump --format=custom --schema=public --no-owner --no-privileges`, `age` asymmetric public-key encryption, UTC filename, 7-day GitHub Artifacts retention in Staging ready for Phase 6 R2 bucket lock, PRD-169).
   - Add unit tests in `tests/unit/observability-and-backup.test.ts`.
 
-- [ ] **M5.10 — Expand Vitest Security Suite 3 with Phase 5 Config, PIN Reveal, GeoJSON & Upload Gates**
+- [x] **M5.10 — Expand Vitest Security Suite 3 with Phase 5 Config, PIN Reveal, GeoJSON & Upload Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Stealth 404 on `/admin/settings`, `/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`; `OPERATIONS_STAFF` 403 on all `SUPER_ADMIN`-only Phase 5 endpoints (allowing only catalog stock toggles); bulk staff list omitting `pin_encrypted`; audited PIN reveal & 0s session revocation on PIN/role/deactivation; malformed GeoJSON & non-contiguous slab rejections; WebP magic-byte & 1 MB cap; CSRF & byte caps across all Phase 5 routes.
 
 - [ ] **M5.11 — Staging Deployment Workflow & Playwright E2E Suite 5 (PRD-184)**

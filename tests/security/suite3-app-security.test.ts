@@ -13,7 +13,7 @@ type Row = Record<string, unknown>;
 
 const h = vi.hoisted(() => ({
   db: { session: null as Row | null, user: null as Row | null },
-  writes: [] as { table: string; op: 'update' | 'insert'; row: unknown }[],
+  writes: [] as { table: string; op: 'update' | 'insert' | 'upsert'; row: unknown }[],
   /** Phase 3: seeded in-memory tables. Unseeded tables keep the legacy "empty result" behaviour. */
   tables: {} as Record<string, Record<string, unknown>[]>,
   rpcCalls: [] as string[],
@@ -70,6 +70,12 @@ vi.mock('@/server/supabase/adminClient', () => {
     }
     insert(row: unknown) {
       h.writes.push({ table: this.table, op: 'insert', row });
+      this.op = 'insert';
+      this.patch = row as Row;
+      return this;
+    }
+    upsert(row: unknown) {
+      h.writes.push({ table: this.table, op: 'upsert', row });
       this.op = 'insert';
       this.patch = row as Row;
       return this;
@@ -170,6 +176,7 @@ vi.mock('@/server/supabase/adminClient', () => {
       storage: {
         from: () => ({
           createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://signed.test/${path}` }, error: null }),
+          getPublicUrl: (path: string) => ({ data: { publicUrl: `https://public.test/${path}` } }),
           upload: async (path: string, _bytes?: unknown, opts?: unknown) => {
             h.uploads.push(path);
             h.uploadOpts.push(opts);
@@ -244,6 +251,59 @@ import { GET as billGET } from '@/app/api/orders/[id]/bill/route';
 import { GET as podGET } from '@/app/api/orders/[id]/pod/route';
 import { GET as notificationsGET, POST as notificationsPOST } from '@/app/api/notifications/route';
 import { DELETE as deleteRequestDELETE, POST as deleteRequestPOST } from '@/app/api/account/delete-request/route';
+import AdminCatalogPage from '@/app/admin/catalog/page';
+import AdminSettingsPage from '@/app/admin/settings/page';
+import AdminStaffPage from '@/app/admin/staff/page';
+import AdminDeletionsPage from '@/app/admin/deletions/page';
+import AdminCampaignsPage from '@/app/admin/campaigns/page';
+import AdminAutomationPage from '@/app/admin/automation/page';
+import { encryptPin } from '@/server/auth/pinCrypto';
+import { GET as p5ParentsGET, POST as p5ParentsPOST } from '@/app/api/admin/catalog/parents/route';
+import { PATCH as p5ParentPATCH } from '@/app/api/admin/catalog/parents/[id]/route';
+import { POST as p5VariantsPOST } from '@/app/api/admin/catalog/variants/route';
+import { PATCH as p5VariantPATCH } from '@/app/api/admin/catalog/variants/[id]/route';
+import { POST as p5ArchivePOST } from '@/app/api/admin/catalog/variants/[id]/archive/route';
+import { POST as p5UploadPOST } from '@/app/api/admin/catalog/upload-image/route';
+import { GET as p5ZonesGET, POST as p5ZonesPOST } from '@/app/api/admin/zones/route';
+import { PATCH as p5ZonePATCH } from '@/app/api/admin/zones/[id]/route';
+import { GET as p5SlotsGET, POST as p5SlotsPOST } from '@/app/api/admin/slots/route';
+import { PATCH as p5SlotPATCH } from '@/app/api/admin/slots/[id]/route';
+import { GET as p5FeesGET, PUT as p5FeesPUT } from '@/app/api/admin/fees/route';
+import { GET as p5CmsGET, PUT as p5CmsPUT } from '@/app/api/admin/cms/route';
+import { GET as p5LegalGET, POST as p5LegalPOST } from '@/app/api/admin/legal-profiles/route';
+import * as p5LegalModule from '@/app/api/admin/legal-profiles/route';
+import { GET as p5StaffGET, POST as p5StaffPOST } from '@/app/api/admin/staff/route';
+import { PATCH as p5StaffPATCH } from '@/app/api/admin/staff/[id]/route';
+import { POST as p5RevealPOST } from '@/app/api/admin/staff/[id]/reveal-pin/route';
+import { GET as p5DeletionsGET } from '@/app/api/admin/deletions/route';
+import { POST as p5ApprovePOST } from '@/app/api/admin/deletions/[id]/approve/route';
+import { GET as p5CampaignsGET, POST as p5CampaignsPOST } from '@/app/api/admin/campaigns/route';
+import { PATCH as p5CampaignPATCH } from '@/app/api/admin/campaigns/[id]/route';
+import { POST as p5SendPOST } from '@/app/api/admin/campaigns/[id]/send/route';
+import { GET as p5AutomationGET } from '@/app/api/admin/automation/route';
+import { PATCH as p5JobPATCH } from '@/app/api/admin/automation/[job_key]/route';
+import { POST as p5RunPOST } from '@/app/api/admin/automation/[job_key]/run/route';
+import {
+  approveAccountDeletionSchema,
+  archiveVariantSchema,
+  createCampaignSchema,
+  createDeliverySlotSchema,
+  createParentProductSchema,
+  createServiceZoneSchema,
+  createStaffSchema,
+  createStoreLegalProfileSchema,
+  createVariantSchema,
+  runAutomationJobSchema,
+  toggleCampaignSchema,
+  updateAutomationScheduleSchema,
+  updateCmsSettingSchema,
+  updateDeliveryFeeConfigSchema,
+  updateDeliverySlotSchema,
+  updateParentProductSchema,
+  updateServiceZoneSchema,
+  updateStaffSchema,
+  updateVariantSchema,
+} from '@/shared/schemas/admin-config';
 
 const ORIGIN = 'https://eggscellent.test';
 const SESSION_COOKIE = '__Host-eg_session=customer-token';
@@ -1971,5 +2031,942 @@ describe('Phase 4 — CSRF origin, streaming byte caps & Zod .strict() matrix on
       expect(res.headers.get('cache-control')).toBe(NO_STORE);
       expect(res.headers.get('set-cookie')).toBeNull();
     });
+  });
+});
+
+// ================================================================ PHASE 5 (M5.10)
+// Admin config, catalog, staff, DPDP, campaigns & automation security gates
+// (PRD-008–PRD-011, PRD-045–PRD-050, PRD-077, PRD-109, PRD-110, PRD-152, PRD-158, PRD-160–PRD-164, PRD-169, PRD-182).
+
+const P5_ADMIN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const P5_OTHER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const P5_JOB = 'MORNING_CUTOFF';
+const P5_PIN = '482916';
+const P5_PIN_KEY = '1f'.repeat(32);
+
+type P5Method = 'GET' | 'POST' | 'PATCH' | 'PUT';
+type P5Ctx = { params: Promise<{ id: string; job_key: string }> };
+type P5Handler = (request: Request, ctx: P5Ctx) => Promise<Response>;
+interface P5Route {
+  name: string;
+  method: P5Method;
+  path: string;
+  handler: P5Handler;
+  allowed: readonly AppRole[];
+  schema?: { safeParse(v: unknown): { success: boolean } };
+  body?: Row;
+  multipart?: boolean;
+  cap?: number;
+}
+
+const P5_ZONE_RING = [
+  [78.4, 17.4],
+  [78.5, 17.4],
+  [78.5, 17.5],
+  [78.4, 17.4],
+];
+const P5_ZONE_BODY: Row = {
+  name: 'Gachibowli',
+  hub_lat: 17.4,
+  hub_lng: 78.4,
+  polygon_geojson: { type: 'Polygon', coordinates: [P5_ZONE_RING] },
+};
+const P5_FEE_BODY: Row = {
+  applies_to: 'ONE_TIME',
+  mov_free_above_paise: 30000,
+  grace_buffer_km: 0.5,
+  pricing_mode: 'SLABS',
+  slabs_json: [
+    { min_km: 0, max_km: 5, fee_paise: 2000 },
+    { min_km: 5, max_km: null, fee_paise: 4000 },
+  ],
+};
+const P5_POLICY_VALUE = {
+  slug: 'privacy',
+  title: 'Privacy Policy',
+  version: '1.0',
+  effective_date: '2026-12-25',
+  markdown: 'We respect your privacy. [Contact](https://eggscellent.in/contact)',
+};
+
+const P5_ROUTES: P5Route[] = [
+  { name: 'GET /api/admin/catalog/parents', method: 'GET', path: '/api/admin/catalog/parents', handler: p5ParentsGET, allowed: OPS },
+  {
+    name: 'POST /api/admin/catalog/parents', method: 'POST', path: '/api/admin/catalog/parents', handler: p5ParentsPOST, allowed: SUPER,
+    schema: createParentProductSchema, cap: 16384,
+    body: {
+      slug: 'farm-eggs', name: 'Farm Eggs', category: 'Eggs', description: 'Fresh farm eggs', batch_number: 'B-001',
+      food_type_symbol: 'NON_VEG', shelf_life_text: '21 days', storage_instructions: 'Keep cool', packer_details: 'Sahasra Group',
+      country_of_origin: 'India', image_url: '/assets/5-2377.webp',
+    },
+  },
+  {
+    name: 'PATCH /api/admin/catalog/parents/[id]', method: 'PATCH', path: `/api/admin/catalog/parents/${ORD}`, handler: p5ParentPATCH,
+    allowed: SUPER, schema: updateParentProductSchema, cap: 16384, body: { name: 'Farm Eggs Premium' },
+  },
+  {
+    name: 'POST /api/admin/catalog/variants', method: 'POST', path: '/api/admin/catalog/variants', handler: p5VariantsPOST, allowed: SUPER,
+    schema: createVariantSchema, cap: 8192,
+    body: {
+      parent_product_id: ORD, label: 'Tray of 30', net_quantity: '30 eggs', mrp_paise: 1000, one_time_price_paise: 900,
+      subscription_price_paise: 800, hsn_code: '0407', gst_rate_bps: 0,
+    },
+  },
+  {
+    name: 'PATCH /api/admin/catalog/variants/[id]', method: 'PATCH', path: `/api/admin/catalog/variants/${ORD}`, handler: p5VariantPATCH,
+    allowed: OPS, schema: updateVariantSchema, cap: 8192, body: { one_time_in_stock: true },
+  },
+  {
+    name: 'POST /api/admin/catalog/variants/[id]/archive', method: 'POST', path: `/api/admin/catalog/variants/${ORD}/archive`,
+    handler: p5ArchivePOST, allowed: SUPER, schema: archiveVariantSchema, cap: 2048, body: {},
+  },
+  {
+    name: 'POST /api/admin/catalog/upload-image', method: 'POST', path: '/api/admin/catalog/upload-image', handler: p5UploadPOST,
+    allowed: SUPER, multipart: true, cap: 1024 * 1024,
+  },
+  { name: 'GET /api/admin/zones', method: 'GET', path: '/api/admin/zones', handler: p5ZonesGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/zones', method: 'POST', path: '/api/admin/zones', handler: p5ZonesPOST, allowed: SUPER,
+    schema: createServiceZoneSchema, cap: 32768, body: P5_ZONE_BODY,
+  },
+  {
+    name: 'PATCH /api/admin/zones/[id]', method: 'PATCH', path: `/api/admin/zones/${ORD}`, handler: p5ZonePATCH, allowed: SUPER,
+    schema: updateServiceZoneSchema, cap: 32768, body: { name: 'Gachibowli East' },
+  },
+  { name: 'GET /api/admin/slots', method: 'GET', path: '/api/admin/slots', handler: p5SlotsGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/slots', method: 'POST', path: '/api/admin/slots', handler: p5SlotsPOST, allowed: SUPER,
+    schema: createDeliverySlotSchema, cap: 4096,
+    body: { name: 'Evening', slot_type: 'ONE_TIME', window_start: '17:00', window_end: '20:00', cutoff_time: '15:00' },
+  },
+  {
+    name: 'PATCH /api/admin/slots/[id]', method: 'PATCH', path: `/api/admin/slots/${ORD}`, handler: p5SlotPATCH, allowed: SUPER,
+    schema: updateDeliverySlotSchema, cap: 4096, body: { name: 'Evening Express' },
+  },
+  { name: 'GET /api/admin/fees', method: 'GET', path: '/api/admin/fees', handler: p5FeesGET, allowed: SUPER },
+  {
+    name: 'PUT /api/admin/fees', method: 'PUT', path: '/api/admin/fees', handler: p5FeesPUT, allowed: SUPER,
+    schema: updateDeliveryFeeConfigSchema, cap: 8192, body: P5_FEE_BODY,
+  },
+  { name: 'GET /api/admin/cms', method: 'GET', path: '/api/admin/cms', handler: p5CmsGET, allowed: SUPER },
+  {
+    name: 'PUT /api/admin/cms', method: 'PUT', path: '/api/admin/cms', handler: p5CmsPUT, allowed: SUPER,
+    schema: updateCmsSettingSchema, cap: 32768,
+    body: { key: 'cod_limits', value_json: { max_cod_order_paise: 100000, max_open_cod_orders: 3, cod_cooldown_seconds: 60 } },
+  },
+  { name: 'GET /api/admin/legal-profiles', method: 'GET', path: '/api/admin/legal-profiles', handler: p5LegalGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/legal-profiles', method: 'POST', path: '/api/admin/legal-profiles', handler: p5LegalPOST, allowed: SUPER,
+    schema: createStoreLegalProfileSchema, cap: 4096,
+    body: {
+      legal_name: 'Sahasra Group', trade_name: 'Eggscellent', gstin: '36ABCDE1234F1Z5', fssai_number: '12345678901234',
+      address_text: 'Hyderabad, Telangana', state_code: '36',
+    },
+  },
+  { name: 'GET /api/admin/staff', method: 'GET', path: '/api/admin/staff', handler: p5StaffGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/staff', method: 'POST', path: '/api/admin/staff', handler: p5StaffPOST, allowed: SUPER,
+    schema: createStaffSchema, cap: 4096,
+    body: { phone: '+919876543211', full_name: 'Rider One', role: 'DELIVERY_PARTNER', pin: '123456' },
+  },
+  {
+    name: 'PATCH /api/admin/staff/[id]', method: 'PATCH', path: `/api/admin/staff/${ORD}`, handler: p5StaffPATCH, allowed: SUPER,
+    schema: updateStaffSchema, cap: 4096, body: { full_name: 'Rider Two' },
+  },
+  {
+    name: 'POST /api/admin/staff/[id]/reveal-pin', method: 'POST', path: `/api/admin/staff/${ORD}/reveal-pin`, handler: p5RevealPOST,
+    allowed: SUPER,
+  },
+  { name: 'GET /api/admin/deletions', method: 'GET', path: '/api/admin/deletions', handler: p5DeletionsGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/deletions/[id]/approve', method: 'POST', path: `/api/admin/deletions/${ORD}/approve`, handler: p5ApprovePOST,
+    allowed: SUPER, schema: approveAccountDeletionSchema, cap: 2048, body: { confirm_no_recent_pg_refund_or_debit: true },
+  },
+  { name: 'GET /api/admin/campaigns', method: 'GET', path: '/api/admin/campaigns', handler: p5CampaignsGET, allowed: SUPER },
+  {
+    name: 'POST /api/admin/campaigns', method: 'POST', path: '/api/admin/campaigns', handler: p5CampaignsPOST, allowed: SUPER,
+    schema: createCampaignSchema, cap: 16384,
+    body: { name: 'Festive offer', channel: 'IN_APP', message_body: 'Fresh eggs this week', schedule_type: 'INSTANT' },
+  },
+  {
+    name: 'PATCH /api/admin/campaigns/[id]', method: 'PATCH', path: `/api/admin/campaigns/${ORD}`, handler: p5CampaignPATCH, allowed: SUPER,
+    schema: toggleCampaignSchema, cap: 2048, body: { is_enabled: true },
+  },
+  { name: 'POST /api/admin/campaigns/[id]/send', method: 'POST', path: `/api/admin/campaigns/${ORD}/send`, handler: p5SendPOST, allowed: SUPER },
+  { name: 'GET /api/admin/automation', method: 'GET', path: '/api/admin/automation', handler: p5AutomationGET, allowed: SUPER },
+  {
+    name: 'PATCH /api/admin/automation/[job_key]', method: 'PATCH', path: `/api/admin/automation/${P5_JOB}`, handler: p5JobPATCH,
+    allowed: SUPER, schema: updateAutomationScheduleSchema, cap: 4096, body: { is_enabled: true },
+  },
+  {
+    name: 'POST /api/admin/automation/[job_key]/run', method: 'POST', path: `/api/admin/automation/${P5_JOB}/run`, handler: p5RunPOST,
+    allowed: SUPER, schema: runAutomationJobSchema, cap: 2048, body: {},
+  },
+];
+
+const P5_MUTATING = P5_ROUTES.filter((r) => r.method !== 'GET');
+const P5_JSON_MUTATING = P5_MUTATING.filter((r) => !r.multipart && r.body !== undefined);
+const P5_SUPER_ONLY = P5_ROUTES.filter((r) => r.allowed.length === 1 && r.allowed[0] === 'SUPER_ADMIN');
+const p5Cases = (routes: P5Route[]) => routes.map((r) => [r.name, r] as const);
+const p5Route = (name: string): P5Route => P5_ROUTES.find((r) => r.name === name) as P5Route;
+
+interface P5Call {
+  cookie?: string | null;
+  origin?: string | null;
+  referer?: string;
+  body?: BodyInit | null;
+  contentType?: string;
+  duplex?: boolean;
+  query?: string;
+}
+
+function p5WebpBytes(total: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(total);
+  out.set([0x52, 0x49, 0x46, 0x46]);
+  new DataView(out.buffer).setUint32(4, total - 8, true);
+  out.set([0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20], 8);
+  return out;
+}
+
+function p5UploadForm(bytes: Uint8Array<ArrayBuffer> = p5WebpBytes(2048), filename = 'egg.webp', type = 'image/webp'): FormData {
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type }), filename);
+  return form;
+}
+
+function p5BuildRequest(r: P5Route, o: P5Call = {}): Request {
+  const headers = new Headers();
+  const cookie = o.cookie === undefined ? SESSION_COOKIE : o.cookie;
+  if (cookie) headers.set('cookie', cookie);
+  const origin = o.origin === undefined ? ORIGIN : o.origin;
+  if (origin) headers.set('origin', origin);
+  if (o.referer) headers.set('referer', o.referer);
+  const url = `${ORIGIN}${r.path}${o.query ?? ''}`;
+  if (r.method === 'GET') return new Request(url, { method: 'GET', headers });
+  let body: BodyInit | null;
+  if (o.body !== undefined) {
+    body = o.body;
+    if (o.contentType) headers.set('content-type', o.contentType);
+  } else if (r.multipart) {
+    body = p5UploadForm();
+  } else if (r.body !== undefined) {
+    body = JSON.stringify(r.body);
+    headers.set('content-type', 'application/json');
+  } else {
+    body = null;
+  }
+  return new Request(url, { method: r.method, headers, body, ...(o.duplex ? { duplex: 'half' } : {}) } as RequestInit);
+}
+
+const p5Call = (r: P5Route, o: P5Call = {}): Promise<Response> =>
+  r.handler(p5BuildRequest(r, o), { params: Promise.resolve({ id: ORD, job_key: P5_JOB }) });
+
+const p5Json = (body: unknown): P5Call => ({ body: JSON.stringify(body), contentType: 'application/json' });
+
+function p5AsAdmin(): void {
+  h.db.session = { ...validSessionRow(), user_id: P5_ADMIN_ID };
+  h.db.user = userRow({ id: P5_ADMIN_ID, role: 'SUPER_ADMIN' });
+}
+
+// ---------------------------------------------------------------- P5.1 Stealth 404 & parallel-safe RSC RBAC
+
+describe('Phase 5 — stealth 404 & parallel-safe RSC RBAC guards (PRD-008, PRD-009, PRD-011, PRD-182)', () => {
+  const P5_PAGE_PATHS = [
+    '/admin/catalog',
+    '/admin/settings',
+    '/admin/staff',
+    '/admin/deletions',
+    '/admin/campaigns',
+    '/admin/automation',
+  ];
+
+  describe.each(['production', 'development'])('middleware (APP_ENV=%s)', (appEnv) => {
+    const env = { MAINTENANCE_MODE: 'OFF', APP_ENV: appEnv };
+    const pin = appEnv === 'development' ? 'eg_pin_gate=gate-token' : '__Host-eg_pin_gate=gate-token';
+    it.each(P5_PAGE_PATHS)('%s without a session cookie returns bare 404 with zero Location header', (path) => {
+      for (const cookie of [undefined, pin]) {
+        const res = evaluateMiddleware(mreq(path, cookie), env);
+        expect(res.status).toBe(404);
+        expect(res.headers.get('location')).toBeNull();
+        expect(res.headers.get('x-robots-tag')).toBe('noindex');
+      }
+    });
+  });
+
+  it.each(P5_PAGE_PATHS)('real middleware() returns 404 with no redirect for unauthenticated %s', async (path) => {
+    const res = await middleware(mreq(path));
+    expect(res.status).toBe(404);
+    expect(res.headers.get('location')).toBeNull();
+  });
+
+  const unauth = (): void => {
+    h.db.session = null;
+  };
+  const superOnlyPages: [string, () => Promise<unknown>][] = [
+    ['AdminSettingsPage', () => AdminSettingsPage()],
+    ['AdminStaffPage', () => AdminStaffPage()],
+    ['AdminDeletionsPage', () => AdminDeletionsPage()],
+    ['AdminCampaignsPage', () => AdminCampaignsPage({ searchParams: Promise.resolve({}) })],
+    ['AdminAutomationPage', () => AdminAutomationPage()],
+  ];
+  const actors: [string, () => void][] = [
+    ['OPERATIONS_STAFF', () => setRole('OPERATIONS_STAFF')],
+    ['CUSTOMER', () => setRole('CUSTOMER')],
+    ['DELIVERY_PARTNER', () => setRole('DELIVERY_PARTNER')],
+    ['an unauthenticated caller', unauth],
+  ];
+
+  describe.each(superOnlyPages)('%s', (_name, render) => {
+    it.each(actors)('rejects %s with notFound() before any DB/service query', async (_label, prepare) => {
+      prepare();
+      await expect(render()).rejects.toBe(h.notFoundSentinel);
+      expect(h.reads).toEqual([]);
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+    });
+
+    it('rejects a deactivated SUPER_ADMIN before any DB/service query', async () => {
+      h.db.user = userRow({ role: 'SUPER_ADMIN', is_active: false });
+      await expect(render()).rejects.toBe(h.notFoundSentinel);
+      expect(h.reads).toEqual([]);
+    });
+
+    it('positive control: SUPER_ADMIN renders and only then queries', async () => {
+      setRole('SUPER_ADMIN');
+      await expect(render()).resolves.toBeDefined();
+    });
+  });
+
+  describe('AdminCatalogPage', () => {
+    it.each([
+      ['CUSTOMER', () => setRole('CUSTOMER')],
+      ['DELIVERY_PARTNER', () => setRole('DELIVERY_PARTNER')],
+      ['an unauthenticated caller', unauth],
+    ] as [string, () => void][])('rejects %s with notFound() before any DB/service query', async (_label, prepare) => {
+      prepare();
+      await expect(AdminCatalogPage()).rejects.toBe(h.notFoundSentinel);
+      expect(h.reads).toEqual([]);
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+    });
+
+    it.each(['OPERATIONS_STAFF', 'SUPER_ADMIN'] as const)('allows %s and queries the catalog', async (role) => {
+      setRole(role);
+      await expect(AdminCatalogPage()).resolves.toBeDefined();
+      expect(h.reads).toContain('parent_products');
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P5.2 API RBAC matrix
+
+describe('Phase 5 — complete API RBAC matrix (PRD-008, PRD-011, PRD-182)', () => {
+  it('covers all 24 route files / 32 handlers', () => {
+    expect(P5_ROUTES.length).toBe(32);
+    expect(new Set(P5_ROUTES.map((r) => r.path.replace(ORD, '[id]').replace(P5_JOB, '[job_key]'))).size).toBe(24);
+    expect(P5_MUTATING.length).toBe(22);
+    expect(P5_SUPER_ONLY.length).toBe(30);
+  });
+
+  describe('401 for unauthenticated / pre-PIN / revoked / deactivated callers', () => {
+    const scenarios: [string, () => P5Call][] = [
+      ['no cookie', () => ({ cookie: null })],
+      ['PIN-gate cookie only (production)', () => ({ cookie: '__Host-eg_pin_gate=gate-token' })],
+      [
+        'session cookie with no user_sessions row',
+        () => {
+          h.db.session = null;
+          return {};
+        },
+      ],
+      [
+        'revoked session',
+        () => {
+          h.db.session = { ...validSessionRow(), revoked_at: new Date().toISOString() };
+          return {};
+        },
+      ],
+      [
+        'deactivated SUPER_ADMIN (is_active = false)',
+        () => {
+          h.db.user = userRow({ role: 'SUPER_ADMIN', is_active: false });
+          return {};
+        },
+      ],
+      [
+        'anonymized SUPER_ADMIN',
+        () => {
+          h.db.user = userRow({ role: 'SUPER_ADMIN', anonymized_at: new Date().toISOString() });
+          return {};
+        },
+      ],
+    ];
+    describe.each(scenarios)('%s', (_label, prepare) => {
+      it.each(p5Cases(P5_ROUTES))('%s -> 401 UNAUTHENTICATED', async (_n, route) => {
+        const opts = prepare();
+        await expectError(await p5Call(route, opts), 401, 'UNAUTHENTICATED');
+        expectNoSideEffects();
+      });
+    });
+  });
+
+  describe('403 FORBIDDEN with zero DB mutations', () => {
+    it.each(['CUSTOMER', 'DELIVERY_PARTNER'] as const)('%s is rejected on every handler', async (role) => {
+      for (const route of P5_ROUTES) {
+        setRole(role);
+        await expectError(await p5Call(route), 403, 'FORBIDDEN');
+        expectNoSideEffects();
+      }
+    });
+
+    it('SUPER_ADMIN-only set is exactly the 30 handlers that are not catalog list / stock toggle', () => {
+      expect(P5_ROUTES.filter((r) => !P5_SUPER_ONLY.includes(r)).map((r) => r.name).sort()).toEqual(
+        ['GET /api/admin/catalog/parents', 'PATCH /api/admin/catalog/variants/[id]'].sort(),
+      );
+    });
+
+    it.each(p5Cases(P5_SUPER_ONLY))('OPERATIONS_STAFF -> 403 on SUPER_ADMIN-only %s', async (_n, route) => {
+      setRole('OPERATIONS_STAFF');
+      await expectError(await p5Call(route), 403, 'FORBIDDEN');
+      expectNoSideEffects();
+    });
+
+    it('OPERATIONS_STAFF may read the catalog list (control)', async () => {
+      setRole('OPERATIONS_STAFF');
+      expect((await p5Call(p5Route('GET /api/admin/catalog/parents'))).status).toBe(200);
+    });
+  });
+
+  describe('OPERATIONS_STAFF on PATCH /api/admin/catalog/variants/[id] (stock toggles only)', () => {
+    const variant = p5Route('PATCH /api/admin/catalog/variants/[id]');
+    const seed = (): void => {
+      h.tables.product_variants = [
+        {
+          id: ORD, parent_product_id: ORD2, mrp_paise: 1000, one_time_price_paise: 900, subscription_price_paise: 800,
+          one_time_in_stock: false, subscription_in_stock: false,
+        },
+      ];
+    };
+
+    it.each([{ one_time_in_stock: true }, { subscription_in_stock: false }])('allows %j', async (body) => {
+      setRole('OPERATIONS_STAFF');
+      seed();
+      const res = await p5Call(variant, p5Json(body));
+      expect(res.status).toBe(200);
+      const update = h.writes.find((w) => w.table === 'product_variants' && w.op === 'update');
+      expect(Object.keys(update?.row as Row).filter((k) => k !== 'updated_at')).toEqual(Object.keys(body));
+    });
+
+    it.each([
+      ['mrp_paise', { mrp_paise: 1000 }],
+      ['one_time_price_paise', { one_time_price_paise: 100 }],
+      ['subscription_price_paise', { subscription_price_paise: 100 }],
+      ['hsn_code', { hsn_code: '0407' }],
+      ['allow_one_time (mode)', { allow_one_time: true }],
+      ['allow_subscription (mode)', { allow_subscription: false }],
+      ['one_time_stock_count', { one_time_stock_count: 5 }],
+      ['label', { label: 'Renamed' }],
+      ['stock flag + price smuggled', { one_time_in_stock: true, one_time_price_paise: 100 }],
+    ])('rejects %s with 403 FORBIDDEN and zero DB write', async (_label, body) => {
+      setRole('OPERATIONS_STAFF');
+      seed();
+      await expectError(await p5Call(variant, p5Json(body)), 403, 'FORBIDDEN');
+      expect(h.writes).toEqual([]);
+      expect(h.reads).toEqual([]);
+      expect(h.rpcCalls).toEqual([]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P5.3 CSRF, byte caps, strict mass-assignment
+
+describe('Phase 5 — CSRF origin, streaming byte caps & Zod .strict() on all mutating routes (PRD-161, PRD-182)', () => {
+  const strictKeys: Record<string, unknown> = { role: 'SUPER_ADMIN', pin_encrypted: 'v1:aa:bb', is_archived: true, extra: 1 };
+  const legitKeys: Record<string, string[]> = {
+    'POST /api/admin/staff': ['role'],
+    'PATCH /api/admin/staff/[id]': ['role'],
+    'PATCH /api/admin/catalog/parents/[id]': ['is_archived'],
+  };
+
+  beforeEach(() => setRole('SUPER_ADMIN'));
+
+  it.each(p5Cases(P5_JSON_MUTATING.filter((r) => r.schema)))('fixture body for %s is schema-valid and strict', (_n, route) => {
+    expect(route.schema?.safeParse(route.body).success).toBe(true);
+    expect(route.schema?.safeParse({ ...route.body, extra: 1 }).success).toBe(false);
+  });
+
+  it.each(Object.entries(legitKeys).flatMap(([name, keys]) => keys.map((k) => [name, k] as const)))(
+    'strict-key exemption %s / %s really is a legitimate schema key',
+    (name, key) => {
+      const route = p5Route(name);
+      expect(route.schema?.safeParse({ ...route.body, [key]: strictKeys[key] }).success).toBe(true);
+    },
+  );
+
+  describe('CSRF', () => {
+    it.each(p5Cases(P5_MUTATING))('%s: missing Origin and Referer -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      await expectError(await p5Call(route, { origin: null }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+
+    it.each(p5Cases(P5_MUTATING))('%s: forged cross-origin Origin -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      await expectError(await p5Call(route, { origin: EVIL_ORIGIN }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+
+    it.each(p5Cases(P5_MUTATING))('%s: forged cross-origin Referer (no Origin) -> 403 ORIGIN_MISMATCH', async (_n, route) => {
+      await expectError(await p5Call(route, { origin: null, referer: `${EVIL_ORIGIN}/page` }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+
+    it('campaign preview mode is CSRF-guarded too', async () => {
+      const route = p5Route('POST /api/admin/campaigns');
+      await expectError(await p5Call(route, { origin: EVIL_ORIGIN, query: '?preview=1' }), 403, 'ORIGIN_MISMATCH');
+      expectNoSideEffects();
+    });
+  });
+
+  describe('streaming byte caps (no Content-Length)', () => {
+    it.each(p5Cases(P5_MUTATING.filter((r) => r.cap !== undefined)))('%s: chunked oversized body -> 413 PAYLOAD_TOO_LARGE', async (_n, route) => {
+      const total = route.multipart ? 1.5 * 1024 * 1024 : Math.max((route.cap ?? 0) * 3, 64 * 1024);
+      const res = await p5Call(route, {
+        body: chunkedStream(total, 8 * 1024),
+        contentType: route.multipart ? 'multipart/form-data; boundary=x' : 'application/json',
+        duplex: true,
+      });
+      await expectError(res, 413, 'PAYLOAD_TOO_LARGE');
+      expectNoSideEffects();
+    });
+
+    it('declares the 2 KB / 4 KB / 8 KB / 16 KB / 32 KB JSON caps and the 1 MB multipart cap', () => {
+      expect(new Set(P5_MUTATING.map((r) => r.cap).filter((c) => c !== undefined))).toEqual(
+        new Set([2048, 4096, 8192, 16384, 32768, 1024 * 1024]),
+      );
+    });
+
+    it('campaign preview mode enforces its 8 KB cap', async () => {
+      const res = await p5Call(p5Route('POST /api/admin/campaigns'), {
+        body: chunkedStream(64 * 1024, 8 * 1024),
+        contentType: 'application/json',
+        duplex: true,
+        query: '?preview=1',
+      });
+      await expectError(res, 413, 'PAYLOAD_TOO_LARGE');
+      expectNoSideEffects();
+    });
+  });
+
+  describe('mass assignment', () => {
+    const cases = P5_JSON_MUTATING.flatMap((route) =>
+      Object.keys(strictKeys)
+        .filter((key) => !(legitKeys[route.name] ?? []).includes(key))
+        .map((key) => [route.name, key, route] as const),
+    );
+    it.each(cases)('%s: unknown key "%s" -> 400 VALIDATION_ERROR', async (_n, key, route) => {
+      const res = await p5Call(route, p5Json({ ...route.body, [key]: strictKeys[key] }));
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.reads).toEqual([]);
+    });
+
+    it('campaign preview rejects unknown keys', async () => {
+      const res = await p5Call(p5Route('POST /api/admin/campaigns'), {
+        ...p5Json({ channel: 'IN_APP', extra: 1 }),
+        query: '?preview=1',
+      });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.reads).toEqual([]);
+    });
+
+    it('upload-image rejects unexpected multipart fields', async () => {
+      const form = p5UploadForm();
+      form.append('is_archived', 'true');
+      await expectError(await p5Call(p5Route('POST /api/admin/catalog/upload-image'), { body: form }), 400, 'VALIDATION_ERROR');
+      expect(h.uploads).toEqual([]);
+    });
+
+    it('an OPERATIONS_STAFF caller cannot smuggle unknown keys on the stock toggle (400, not a silent drop)', async () => {
+      setRole('OPERATIONS_STAFF');
+      const res = await p5Call(p5Route('PATCH /api/admin/catalog/variants/[id]'), p5Json({ one_time_in_stock: true, role: 'SUPER_ADMIN' }));
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+    });
+
+    it.each(p5Cases(P5_JSON_MUTATING))('%s: malformed JSON -> 400 VALIDATION_ERROR', async (_n, route) => {
+      await expectError(await p5Call(route, { body: '{not json', contentType: 'application/json' }), 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+    });
+  });
+
+  describe('Cache-Control: private, no-store on Phase 5 API responses', () => {
+    it.each(p5Cases(P5_ROUTES))('%s -> no-store on its response, no Set-Cookie', async (_n, route) => {
+      setRole('CUSTOMER');
+      const res = await p5Call(route);
+      expect(res.headers.get('cache-control')).toBe(NO_STORE);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P5.4 Staff PIN isolation, reveal, revocation, lockout
+
+describe('Phase 5 — staff PIN isolation, audited reveal, 0-second revocation & self-lockout gates (PRD-045–PRD-050, PRD-152, PRD-182)', () => {
+  const staffRow = (id: string, role: string): Row => ({
+    id, phone: '+919876543299', full_name: 'Staff', role, is_active: true, cod_blocked: false, pin_failed_attempts: 0,
+    pin_locked_until: null, deletion_requested_at: null, anonymized_at: null, last_active_at: null,
+    created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+    pin_encrypted: 'v1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', pin: P5_PIN,
+  });
+
+  beforeEach(() => {
+    process.env.PIN_ENCRYPTION_KEY_V1 = P5_PIN_KEY;
+    p5AsAdmin();
+  });
+
+  it.each(['staff', 'customers'])('GET /api/admin/staff?view=%s never contains pin_encrypted or any plaintext PIN', async (view) => {
+    h.usersList = [
+      staffRow(ORD, view === 'staff' ? 'OPERATIONS_STAFF' : 'CUSTOMER'),
+      staffRow(ORD2, view === 'staff' ? 'DELIVERY_PARTNER' : 'CUSTOMER'),
+    ];
+    const res = await p5Call(p5Route('GET /api/admin/staff'), { query: `?view=${view}` });
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const json = JSON.parse(raw) as { users: Row[] };
+    expect(json.users).toHaveLength(2);
+    for (const row of json.users) {
+      expect(row).not.toHaveProperty('pin_encrypted');
+      expect(row).not.toHaveProperty('pin');
+    }
+    expect(raw).not.toContain('pin_encrypted');
+    expect(raw).not.toContain(P5_PIN);
+    expect(raw).not.toContain('v1:');
+  });
+
+  describe('POST /api/admin/staff/[id]/reveal-pin', () => {
+    const reveal = p5Route('POST /api/admin/staff/[id]/reveal-pin');
+
+    it('returns the decrypted PIN only to SUPER_ADMIN, no-store, and audits without the plaintext PIN', async () => {
+      const ciphertext = await encryptPin(P5_PIN, P5_ADMIN_ID);
+      h.db.user = userRow({ id: P5_ADMIN_ID, role: 'SUPER_ADMIN', pin_encrypted: ciphertext });
+      const res = await p5Call(reveal);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe(NO_STORE);
+      expect(((await res.json()) as { pin: string }).pin).toBe(P5_PIN);
+
+      const audits = h.writes.filter((w) => w.table === 'security_audit_logs' && w.op === 'insert');
+      expect(audits).toHaveLength(1);
+      expect((audits[0]?.row as Row).action).toBe('STAFF_PIN_REVEALED');
+      const serialized = JSON.stringify(audits[0]?.row);
+      expect(serialized).not.toContain(P5_PIN);
+      expect(serialized).not.toContain(ciphertext);
+    });
+
+    it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'] as const)('%s never receives a PIN and nothing is audited', async (role) => {
+      const ciphertext = await encryptPin(P5_PIN, P5_ADMIN_ID);
+      h.db.user = userRow({ id: P5_ADMIN_ID, role, pin_encrypted: ciphertext });
+      const res = await p5Call(reveal);
+      await expectError(res, 403, 'FORBIDDEN');
+      expect(JSON.stringify(h.writes)).not.toContain('STAFF_PIN_REVEALED');
+    });
+  });
+
+  describe('PATCH /api/admin/staff/[id]', () => {
+    const patch = p5Route('PATCH /api/admin/staff/[id]');
+    const patchFor = (id: string, body: unknown): Promise<Response> =>
+      patch.handler(p5BuildRequest(patch, p5Json(body)), { params: Promise.resolve({ id, job_key: P5_JOB }) });
+
+    it.each([
+      ['self-deactivation', { is_active: false }],
+      ['self-demotion to OPERATIONS_STAFF', { role: 'OPERATIONS_STAFF' }],
+      ['self-demotion to DELIVERY_PARTNER', { role: 'DELIVERY_PARTNER' }],
+    ])('%s -> 409 SELF_LOCKOUT_FORBIDDEN with zero writes', async (_label, body) => {
+      await expectError(await patchFor(P5_ADMIN_ID, body), 409, 'SELF_LOCKOUT_FORBIDDEN');
+      expect(h.writes).toEqual([]);
+    });
+
+    it.each([
+      ['deactivating', { is_active: false }],
+      ['demoting', { role: 'OPERATIONS_STAFF' }],
+    ])('%s the last active SUPER_ADMIN -> 409 SOLE_SUPER_ADMIN_REQUIRED with zero writes', async (_label, body) => {
+      h.usersList = [];
+      await expectError(await patchFor(P5_OTHER_ID, body), 409, 'SOLE_SUPER_ADMIN_REQUIRED');
+      expect(h.writes).toEqual([]);
+    });
+
+    it.each([
+      ['a PIN edit', { pin: '654321' }],
+      ['a role change', { role: 'OPERATIONS_STAFF' }],
+      ['is_active: false', { is_active: false }],
+    ])('%s revokes user_sessions and unconsumed pin_gate_challenges in the same request', async (_label, body) => {
+      h.usersList = [{ id: ORD2, role: 'SUPER_ADMIN', is_active: true, anonymized_at: null }];
+      const res = await patchFor(P5_OTHER_ID, body);
+      expect(res.status).toBe(200);
+      const sessions = h.writes.filter((w) => w.table === 'user_sessions' && w.op === 'update');
+      const challenges = h.writes.filter((w) => w.table === 'pin_gate_challenges' && w.op === 'update');
+      expect(sessions).toHaveLength(1);
+      expect(typeof (sessions[0]?.row as Row).revoked_at).toBe('string');
+      expect(challenges).toHaveLength(1);
+      expect(typeof (challenges[0]?.row as Row).consumed_at).toBe('string');
+      expect(((await res.json()) as { sessions_revoked: number }).sessions_revoked).toBe(1);
+      expect(JSON.stringify(h.writes)).not.toContain('654321');
+    });
+
+    it('a non-credential edit (full_name) does not revoke sessions', async () => {
+      const res = await patchFor(P5_OTHER_ID, { full_name: 'Renamed' });
+      expect(res.status).toBe(200);
+      expect(h.writes.some((w) => w.table === 'user_sessions' || w.table === 'pin_gate_challenges')).toBe(false);
+    });
+  });
+
+  describe('POST /api/admin/deletions/[id]/approve', () => {
+    const approve = p5Route('POST /api/admin/deletions/[id]/approve');
+    it.each([
+      ['confirm = false', { confirm_no_recent_pg_refund_or_debit: false }],
+      ['confirm missing', {}],
+      ['confirm as string', { confirm_no_recent_pg_refund_or_debit: 'true' }],
+    ])('%s -> 400 VALIDATION_ERROR with zero RPC/DB calls', async (_label, body) => {
+      await expectError(await p5Call(approve, p5Json(body)), 400, 'VALIDATION_ERROR');
+      expect(h.rpcCalls).toEqual([]);
+      expect(h.writes).toEqual([]);
+      expect(h.reads).toEqual([]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------- P5.5 GeoJSON, slabs, legal profiles, CMS
+
+describe('Phase 5 — GeoJSON, contiguous fee slabs, append-only legal profiles & CMS XSS defenses (PRD-077, PRD-109, PRD-110, PRD-164, PRD-182)', () => {
+  beforeEach(() => setRole('SUPER_ADMIN'));
+
+  const polygon = (ring: number[][]) => ({ type: 'Polygon', coordinates: [ring] });
+  const badZones: [string, Row][] = [
+    ['unclosed ring', { polygon_geojson: polygon([[78.4, 17.4], [78.5, 17.4], [78.5, 17.5], [78.45, 17.45]]) }],
+    ['< 4 vertices', { polygon_geojson: polygon([[78.4, 17.4], [78.5, 17.4], [78.4, 17.4]]) }],
+    ['degenerate ring (< 3 distinct points)', { polygon_geojson: polygon([[78.4, 17.4], [78.5, 17.4], [78.4, 17.4], [78.4, 17.4]]) }],
+    ['Null Island hub pin (0, 0)', { hub_lat: 0, hub_lng: 0 }],
+  ];
+
+  describe.each([
+    ['POST /api/admin/zones', P5_ZONE_BODY],
+    ['PATCH /api/admin/zones/[id]', {}],
+  ] as [string, Row][])('%s', (name, base) => {
+    it.each(badZones)('rejects %s with 400 VALIDATION_ERROR and zero DB write', async (_label, patch) => {
+      const res = await p5Call(p5Route(name), p5Json({ ...base, ...patch }));
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+      expect(h.reads).toEqual([]);
+      expect(h.rpcCalls).toEqual([]);
+    });
+  });
+
+  describe('PUT /api/admin/fees', () => {
+    const fee = (slabs: unknown[]) => ({ ...P5_FEE_BODY, slabs_json: slabs });
+    it.each([
+      ['non-zero start', [{ min_km: 1, max_km: 5, fee_paise: 2000 }, { min_km: 5, max_km: null, fee_paise: 4000 }]],
+      ['slab gap', [{ min_km: 0, max_km: 5, fee_paise: 2000 }, { min_km: 6, max_km: null, fee_paise: 4000 }]],
+      ['slab overlap', [{ min_km: 0, max_km: 5, fee_paise: 2000 }, { min_km: 4, max_km: null, fee_paise: 4000 }]],
+      ['missing open-ended tail', [{ min_km: 0, max_km: 5, fee_paise: 2000 }, { min_km: 5, max_km: 10, fee_paise: 4000 }]],
+      ['open-ended slab in the middle', [{ min_km: 0, max_km: null, fee_paise: 2000 }, { min_km: 5, max_km: null, fee_paise: 4000 }]],
+    ])('rejects %s with 400 VALIDATION_ERROR and zero DB write', async (_label, slabs) => {
+      await expectError(await p5Call(p5Route('PUT /api/admin/fees'), p5Json(fee(slabs))), 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+      expect(h.reads).toEqual([]);
+    });
+  });
+
+  describe('PUT /api/admin/cms', () => {
+    const cms = p5Route('PUT /api/admin/cms');
+    const policy = (markdown: string, slug = 'privacy') => ({
+      key: `policy:${slug}`,
+      value_json: { ...P5_POLICY_VALUE, slug, markdown },
+    });
+
+    it.each([
+      ['javascript:', '[click](javascript:alert(1))'],
+      ['JavaScript: (mixed case, padded)', '[click]( JavaScript:alert(1))'],
+      ['data:', '[click](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)'],
+      ['vbscript:', '[click](vbscript:msgbox(1))'],
+    ])('rejects a %s Markdown link target with 400 VALIDATION_ERROR and zero DB write', async (_label, markdown) => {
+      await expectError(await p5Call(cms, p5Json(policy(markdown))), 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+      expect(h.reads).toEqual([]);
+    });
+
+    it.each(['evil', 'admin', '../privacy', 'privacy '])('rejects unknown policy slug "%s" with 400', async (slug) => {
+      const res = await p5Call(cms, p5Json({ key: `policy:${slug}`, value_json: { ...P5_POLICY_VALUE, slug } }));
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+    });
+
+    it('rejects a slug that does not match its key', async () => {
+      const res = await p5Call(cms, p5Json({ key: 'policy:terms', value_json: P5_POLICY_VALUE }));
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      expect(h.writes).toEqual([]);
+    });
+
+    it('a raw <script> saved in a policy is rendered harmlessly stripped by SafeMarkdown', async () => {
+      h.tables.cms_and_settings = [];
+      const source = 'Intro <script>alert(1)</script><img src=x onerror=alert(1)> [ok](https://eggscellent.in)';
+      const res = await p5Call(cms, p5Json(policy(source)));
+      expect(res.status).toBe(200);
+      const saved = (h.tables.cms_and_settings?.[0]?.value_json as { markdown: string }).markdown;
+      expect(saved).toBe(source);
+      const html = renderToStaticMarkup(createElement(SafeMarkdown, { content: saved }));
+      expect(html).not.toContain('<script');
+      expect(html).not.toContain('onerror');
+      expect(html).not.toContain('<img');
+      expect(html).toContain('Intro');
+    });
+  });
+
+  it('control: a valid closed polygon passes validation on POST /api/admin/zones', async () => {
+    h.tables.service_zones = [];
+    const res = await p5Call(p5Route('POST /api/admin/zones'));
+    expect(res.status).toBe(201);
+  });
+
+  it('/api/admin/legal-profiles is append-only: exports ONLY GET and POST', () => {
+    const exported = Object.keys(p5LegalModule)
+      .filter((k) => /^[A-Z]+$/.test(k))
+      .sort();
+    expect(exported).toEqual(['GET', 'POST']);
+    for (const verb of ['PUT', 'PATCH', 'DELETE']) expect(p5LegalModule).not.toHaveProperty(verb);
+  });
+});
+
+// ---------------------------------------------------------------- P5.6 Catalog WebP upload
+
+describe('Phase 5 — catalog WebP upload magic-byte, size-cap & positive-control gate (PRD-169, PRD-161, PRD-162, PRD-182)', () => {
+  const upload = p5Route('POST /api/admin/catalog/upload-image');
+  const pad = (head: number[], total = 2048): Uint8Array<ArrayBuffer> => {
+    const out = new Uint8Array(total);
+    out.set(head);
+    return out;
+  };
+  const text = (value: string): Uint8Array<ArrayBuffer> => {
+    const out = new Uint8Array(value.length);
+    out.set(new TextEncoder().encode(value));
+    return out;
+  };
+
+  beforeEach(() => setRole('SUPER_ADMIN'));
+
+  it.each([
+    ['SVG', text('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>')],
+    ['HTML', text('<html><script>alert(1)</script></html>')],
+    ['JPEG (FF D8 FF)', pad([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])],
+    ['PNG (89 50 4E 47)', pad([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+  ])('%s bytes named egg.webp with image/webp -> 400 VALIDATION_ERROR, zero Storage upload', async (_label, bytes) => {
+    const res = await p5Call(upload, { body: p5UploadForm(bytes, 'egg.webp', 'image/webp') });
+    await expectError(res, 400, 'VALIDATION_ERROR');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it('a valid WebP > 150 KB -> 413 PAYLOAD_TOO_LARGE, zero Storage upload', async () => {
+    const res = await p5Call(upload, { body: p5UploadForm(p5WebpBytes(150 * 1024 + 1)) });
+    await expectError(res, 413, 'PAYLOAD_TOO_LARGE');
+    expect(h.uploads).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it('non-multipart Content-Type -> 400 VALIDATION_ERROR, zero upload', async () => {
+    await expectError(await p5Call(upload, p5Json({ file: 'x' })), 400, 'VALIDATION_ERROR');
+    expect(h.uploads).toEqual([]);
+  });
+
+  it('positive control: valid WebP <= 150 KB with spoofed ../../evil.svg / image/svg+xml succeeds at a server-generated path', async () => {
+    const res = await p5Call(upload, { body: p5UploadForm(p5WebpBytes(2048), '../../evil.svg', 'image/svg+xml') });
+    expect(res.status).toBe(201);
+    expect(h.uploads).toHaveLength(1);
+    expect(h.uploads[0]).toMatch(/^products\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/);
+    expect(h.uploads[0]).not.toContain('evil');
+    expect(h.uploadOpts[0]).toMatchObject({ contentType: 'image/webp', upsert: false });
+    const json = (await res.json()) as { storage_path: string; content_type: string };
+    expect(json.storage_path).toBe(h.uploads[0]);
+    expect(json.content_type).toBe('image/webp');
+  });
+});
+
+// ---------------------------------------------------------------- P5.7 Static architecture, cron & backup hygiene
+
+describe('Phase 5 — static architecture, cron & backup hygiene scans (PRD-158, PRD-163, PRD-182)', () => {
+  const root = resolve(process.cwd());
+  const read = (relPath: string): string => readFileSync(join(root, relPath), 'utf8');
+  const list = (relDir: string, re: RegExp): string[] =>
+    readdirSync(join(root, relDir))
+      .filter((n) => re.test(n))
+      .map((n) => `${relDir}/${n}`);
+
+  function firstCodeLine(source: string): string {
+    let t = source.replace(/^\uFEFF/, '');
+    for (;;) {
+      t = t.trimStart();
+      if (t.startsWith('//')) {
+        const i = t.indexOf('\n');
+        t = i < 0 ? '' : t.slice(i + 1);
+      } else if (t.startsWith('/*')) {
+        const i = t.indexOf('*/');
+        t = i < 0 ? '' : t.slice(i + 2);
+      } else break;
+    }
+    return (t.split('\n')[0] ?? '').trim();
+  }
+
+  const serverModules = [...list('src/server/domain', /^admin-.*\.ts$/), 'src/server/http/sentry.ts'];
+  const clientComponents = [...list('src/components/admin', /^Admin.*\.tsx$/), 'src/components/map/ServiceZoneEditorMap.tsx'];
+
+  it('discovers every Phase 5 server module and client component', () => {
+    expect(serverModules.length).toBeGreaterThanOrEqual(6);
+    expect(clientComponents.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it.each(serverModules)("%s declares import 'server-only'", (file) => {
+    expect(firstCodeLine(read(file))).toMatch(/^import\s+['"]server-only['"];?$/);
+  });
+
+  describe.each(clientComponents)('%s', (file) => {
+    const source = read(file);
+    it("is a 'use client' module", () => {
+      expect(firstCodeLine(source)).toMatch(/^['"]use client['"];?$/);
+    });
+
+    it('has zero runtime value imports of @/server/*, server-only or @supabase/*', () => {
+      const importRe = /\b(?:import|export)\s+(type\s+)?(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+      const dynamicRe = /\b(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/g;
+      const isServerSpec = (s: string): boolean => s.startsWith('@/server/') || /^(\.{1,2}\/)+(.*\/)?server\//.test(s);
+      const offenders: string[] = [];
+      for (const m of source.matchAll(importRe)) {
+        const spec = m[2] ?? '';
+        if (spec.startsWith('@supabase/') || spec === 'server-only') offenders.push(spec);
+        else if (isServerSpec(spec) && !m[1]) offenders.push(spec);
+      }
+      for (const m of source.matchAll(dynamicRe)) {
+        const spec = m[1] ?? '';
+        if (isServerSpec(spec) || spec.startsWith('@supabase/') || spec === 'server-only') offenders.push(`${spec} (dynamic)`);
+      }
+      expect(offenders).toEqual([]);
+    });
+
+    it('never uses dangerouslySetInnerHTML', () => {
+      expect(source).not.toContain('dangerouslySetInnerHTML');
+    });
+  });
+
+  it('cron-worker/wrangler.jsonc enforces workers_dev:false, preview_urls:false, keep_vars:true and no hardcoded runtime vars', () => {
+    const source = read('cron-worker/wrangler.jsonc');
+    expect(source).toMatch(/"workers_dev"\s*:\s*false/);
+    expect(source).toMatch(/"preview_urls"\s*:\s*false/);
+    expect(source).toMatch(/"keep_vars"\s*:\s*true/);
+    expect(source).not.toContain('APP_ENV');
+    expect(source).not.toContain('MAINTENANCE_MODE');
+  });
+
+  it('.github/workflows/daily-backup.yml encrypts with age -r + AGE_PUBLIC_KEY and never references AGE_PRIVATE_KEY', () => {
+    const source = read('.github/workflows/daily-backup.yml');
+    expect(source).toContain('age -r');
+    expect(source).toContain('AGE_PUBLIC_KEY');
+    expect(source).not.toContain('AGE_PRIVATE_KEY');
   });
 });
