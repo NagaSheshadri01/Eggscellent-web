@@ -22,7 +22,7 @@
   - Create `/api/admin/catalog/parents`, `/api/admin/catalog/parents/[id]`, `/api/admin/catalog/variants`, `/api/admin/catalog/variants/[id]`, `/api/admin/catalog/variants/[id]/archive`, and `/api/admin/catalog/upload-image` (split into M5.2a/M5.2b if needed to honor 6-file cap).
   - Add unit tests in `tests/unit/admin-catalog-api.test.ts`.
 
-- [ ] **M5.3 — Admin Service Zones, Slots, Fee Configs, CMS Policies & Append-Only Legal Profiles APIs**
+- [x] **M5.3 — Admin Service Zones, Slots, Fee Configs, CMS Policies & Append-Only Legal Profiles APIs**
   - Create `src/server/domain/admin-settings.service.ts` (`import 'server-only'`) enforcing `SUPER_ADMIN`-only access, GeoJSON validation + synchronous `<= 500` keyset address re-evaluation, single active `MORNING_SUB` slot invariant, contiguous `slabs_json` validation, sanitized CMS Markdown & wallet/COD cap updates, append-only `store_legal_profiles` inserts, and audit logging (PRD-046, PRD-077, PRD-109, PRD-152).
   - Create `SUPER_ADMIN`-only routes under `/api/admin/zones`, `/api/admin/zones/[id]`, `/api/admin/slots`, `/api/admin/slots/[id]`, `/api/admin/fees`, `/api/admin/cms`, and `/api/admin/legal-profiles` (split into M5.3a/M5.3b if needed).
   - Add unit tests in `tests/unit/admin-settings-api.test.ts`.

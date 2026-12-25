@@ -76,6 +76,11 @@ import { GET as zonesGET, POST as zonesPOST } from '@/app/api/admin/zones/route'
 import { PATCH as zonePATCH } from '@/app/api/admin/zones/[id]/route';
 import { GET as slotsGET, POST as slotsPOST } from '@/app/api/admin/slots/route';
 import { PATCH as slotPATCH } from '@/app/api/admin/slots/[id]/route';
+import { GET as feesGET, PUT as feesPUT } from '@/app/api/admin/fees/route';
+import * as feesRoute from '@/app/api/admin/fees/route';
+import { GET as cmsGET, PUT as cmsPUT } from '@/app/api/admin/cms/route';
+import { GET as lpGET, POST as lpPOST } from '@/app/api/admin/legal-profiles/route';
+import * as lpRoute from '@/app/api/admin/legal-profiles/route';
 import {
   createStoreLegalProfile,
   listStoreLegalProfiles,
@@ -319,5 +324,153 @@ describe('legal profile service', () => {
     expect(listed.profiles).toHaveLength(3);
     expect(listed.active_profile_id).not.toBe(2);
     expect(listed.active_profile_id).toBeTruthy();
+  });
+});
+
+const feeBase = { applies_to: 'SUBSCRIPTION', mov_free_above_paise: 30000, grace_buffer_km: 1 };
+const goodSlabs = [{ min_km: 0, max_km: 3, fee_paise: 2000 }, { min_km: 3, max_km: null, fee_paise: 4000 }];
+
+describe('fees API', () => {
+  it('GET reads both scopes with no-store', async () => {
+    store.delivery_fee_configs = [{ id: 1, applies_to: 'ONE_TIME' }, { id: 2, applies_to: 'SUBSCRIPTION' }];
+    const res = await feesGET(req('GET', '/api/admin/fees'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect((await json(res)).fee_configs).toHaveLength(2);
+  });
+
+  it('PUT updates SLABS and BASE_PLUS_KM with audit', async () => {
+    const a = await feesPUT(req('PUT', '/api/admin/fees', { ...feeBase, pricing_mode: 'SLABS', slabs_json: goodSlabs }));
+    expect(a.status).toBe(200);
+    expect(a.headers.get('cache-control')).toBe('private, no-store');
+    const b = await feesPUT(req('PUT', '/api/admin/fees', { ...feeBase, applies_to: 'ONE_TIME', pricing_mode: 'BASE_PLUS_KM', base_fee_paise: 1000, per_km_fee_paise: 500 }));
+    expect(b.status).toBe(200);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELIVERY_FEE_CONFIG_UPDATED' }));
+  });
+
+  it.each([
+    ['gap', [{ min_km: 0, max_km: 3, fee_paise: 1 }, { min_km: 4, max_km: null, fee_paise: 2 }]],
+    ['overlap', [{ min_km: 0, max_km: 3, fee_paise: 1 }, { min_km: 2, max_km: null, fee_paise: 2 }]],
+    ['non-null tail', [{ min_km: 0, max_km: 3, fee_paise: 1 }, { min_km: 3, max_km: 6, fee_paise: 2 }]],
+  ])('PUT %s slabs -> 400 VALIDATION_ERROR', async (_n, slabs) => {
+    const res = await feesPUT(req('PUT', '/api/admin/fees', { ...feeBase, pricing_mode: 'SLABS', slabs_json: slabs }));
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+    expect(writes).toHaveLength(0);
+  });
+
+  it('PUT unknown key -> 400, >8KB -> 413, CSRF -> 403', async () => {
+    const ok = { ...feeBase, pricing_mode: 'SLABS', slabs_json: goodSlabs };
+    expect((await feesPUT(req('PUT', '/api/admin/fees', { ...ok, extra: 1 }))).status).toBe(400);
+    expect((await feesPUT(req('PUT', '/api/admin/fees', { ...ok, applies_to: 'x'.repeat(9000) }))).status).toBe(413);
+    const csrf = await feesPUT(req('PUT', '/api/admin/fees', ok, { origin: 'https://evil.test' }));
+    expect(csrf.status).toBe(403);
+    expect((await json(csrf)).error.code).toBe('ORIGIN_MISMATCH');
+  });
+
+  it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'])('%s -> 403; unauth -> 401', async (r) => {
+    role = r;
+    expect((await feesGET(req('GET', '/api/admin/fees'))).status).toBe(403);
+    expect((await feesPUT(req('PUT', '/api/admin/fees', { ...feeBase, pricing_mode: 'SLABS', slabs_json: goodSlabs }))).status).toBe(403);
+    role = 'NONE';
+    expect((await feesGET(req('GET', '/api/admin/fees'))).status).toBe(401);
+    expect((await feesPUT(req('PUT', '/api/admin/fees', {}))).status).toBe(401);
+  });
+});
+
+describe('cms API', () => {
+  const policyBody = (markdown: string, key = 'policy:privacy', slug = 'privacy') => ({
+    key,
+    value_json: { slug, title: 'Privacy', version: '1', effective_date: '2026-01-01', markdown },
+  });
+
+  it('GET lists settings with no-store', async () => {
+    store.cms_and_settings = [{ key: 'wallet_caps', value_json: {} }];
+    const res = await cmsGET(req('GET', '/api/admin/cms'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect((await json(res)).settings).toHaveLength(1);
+  });
+
+  it('PUT updates all setting kinds; audit omits Markdown; revalidates', async () => {
+    const bodies = [
+      { key: 'wallet_caps', value_json: { global_max_wallet_balance_paise: 500000, type1_low_balance_warning_paise: 10000 } },
+      { key: 'cod_limits', value_json: { max_cod_order_paise: 200000, max_open_cod_orders: 2, cod_cooldown_seconds: 60 } },
+      { key: 'cms_banners', value_json: { announcement_bar: '', hero_headline: 'Fresh', hero_subheadline: 'Eggs', doorstep_rejection_notice: 'Notice' } },
+      policyBody('SECRET-MARKDOWN-BODY [ok](https://example.com)'),
+    ];
+    for (const b of bodies) {
+      const res = await cmsPUT(req('PUT', '/api/admin/cms', b));
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+    }
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CMS_SETTING_UPDATED' }));
+    expect(JSON.stringify(writeAuditLog.mock.calls)).not.toContain('SECRET-MARKDOWN-BODY');
+    expect(revalidatePath).toHaveBeenCalledWith('/policies/privacy');
+    expect(revalidatePath.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it('PUT rejects unknown slug, unsafe link targets, >32KB, CSRF', async () => {
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('x', 'policy:bogus', 'privacy')))).status).toBe(400);
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('[x](javascript:alert(1))')))).status).toBe(400);
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('[x](data:text/html;base64,AAAA)')))).status).toBe(400);
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('x'.repeat(40000))))).status).toBe(413);
+    const csrf = await cmsPUT(req('PUT', '/api/admin/cms', policyBody('ok'), { origin: 'https://evil.test' }));
+    expect(csrf.status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+
+  it('OPERATIONS_STAFF -> 403; unauth -> 401', async () => {
+    role = 'OPERATIONS_STAFF';
+    expect((await cmsGET(req('GET', '/api/admin/cms'))).status).toBe(403);
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('ok')))).status).toBe(403);
+    role = 'NONE';
+    expect((await cmsGET(req('GET', '/api/admin/cms'))).status).toBe(401);
+    expect((await cmsPUT(req('PUT', '/api/admin/cms', policyBody('ok')))).status).toBe(401);
+  });
+});
+
+describe('legal-profiles API', () => {
+  const lp = { legal_name: 'L', trade_name: 'T', gstin: '36ABCDE1234F1Z5', fssai_number: '12345678901234', address_text: 'Addr', state_code: '36' };
+
+  it('exports only GET and POST', () => {
+    for (const m of ['PUT', 'PATCH', 'DELETE']) expect(m in lpRoute).toBe(false);
+    expect('POST' in feesRoute).toBe(false);
+  });
+
+  it('GET lists history + active_profile_id with no-store', async () => {
+    store.store_legal_profiles = [{ id: 1, effective_from: '2020-01-01T00:00:00Z' }];
+    const res = await lpGET(req('GET', '/api/admin/legal-profiles'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const body = await json(res);
+    expect(body.profiles).toHaveLength(1);
+    expect(body.active_profile_id).toBe(1);
+  });
+
+  it('POST appends (INSERT only), audits, revalidates', async () => {
+    const res = await lpPOST(req('POST', '/api/admin/legal-profiles', lp));
+    expect(res.status).toBe(201);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(writes.every((w) => w.table === 'store_legal_profiles' && w.mode === 'insert')).toBe(true);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'STORE_LEGAL_PROFILE_CREATED' }));
+    expect(revalidatePath).toHaveBeenCalled();
+  });
+
+  it('POST rejects bad FSSAI, GSTIN/state mismatch, >4KB, CSRF', async () => {
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', { ...lp, fssai_number: '123' }))).status).toBe(400);
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', { ...lp, state_code: '27' }))).status).toBe(400);
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', { ...lp, address_text: 'x'.repeat(5000) }))).status).toBe(413);
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', lp, { origin: 'https://evil.test' }))).status).toBe(403);
+    expect(writes).toHaveLength(0);
+  });
+
+  it('OPERATIONS_STAFF -> 403; unauth -> 401', async () => {
+    role = 'OPERATIONS_STAFF';
+    expect((await lpGET(req('GET', '/api/admin/legal-profiles'))).status).toBe(403);
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', lp))).status).toBe(403);
+    role = 'NONE';
+    expect((await lpGET(req('GET', '/api/admin/legal-profiles'))).status).toBe(401);
+    expect((await lpPOST(req('POST', '/api/admin/legal-profiles', lp))).status).toBe(401);
   });
 });
