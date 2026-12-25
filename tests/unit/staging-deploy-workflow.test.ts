@@ -38,6 +38,20 @@ describe("deploy-staging workflow contract", () => {
     expect(idx(workflow, "wrangler deploy")).toBeLessThan(idx(workflow, "opennextjs-cloudflare deploy"));
   });
 
+  it("deploys the cron worker from its own directory after the root security gate", () => {
+    expect(workflow).not.toContain("npm --prefix cron-worker exec wrangler");
+    expect(workflow).toMatch(/working-directory: cron-worker\s*\n\s+run: npx wrangler deploy/);
+    expect(idx(workflow, "npm run test:security")).toBeLessThan(idx(workflow, "npx wrangler deploy"));
+    expect(idx(workflow, "npm run typecheck")).toBeLessThan(idx(workflow, "npx wrangler deploy"));
+    expect(workflow).toMatch(/^defaults:\s*\n\s+run:\s*\n\s+shell: bash/m);
+  });
+
+  it("requires the IPv4 Session Pooler on port 5432 for the staging DB URL", () => {
+    const check = idx(workflow, "pooler\\.supabase\\.com:5432");
+    expect(check).toBeLessThan(idx(workflow, "supabase db push"));
+    expect(workflow).toContain("SUPABASE_STAGING_DB_URL");
+  });
+
   it("never references forbidden secrets", () => {
     expect(workflow).not.toContain("AGE_PRIVATE_KEY");
     expect(workflow).not.toContain("NEXT_PUBLIC_SUPABASE_");
@@ -56,6 +70,9 @@ describe("staging checklist", () => {
       expect(checklist).toContain(term);
     }
     expect(checklist.split("\n").length).toBeLessThanOrEqual(120);
+    expect(checklist).not.toContain("npm --prefix cron-worker exec wrangler");
+    expect(checklist).toContain("pooler.supabase.com");
+    expect(checklist).toContain("cron-worker/wrangler.jsonc");
   });
 });
 

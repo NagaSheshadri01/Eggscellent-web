@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   backup:
     runs-on: ubuntu-latest
@@ -18,21 +22,38 @@ jobs:
     steps:
       - name: Validate secrets
         run: |
-          if [ -z "$SUPABASE_DB_POOLER_URL" ] || [ -z "$AGE_PUBLIC_KEY" ]; then
+          set -euo pipefail
+          if [ -z "${SUPABASE_DB_POOLER_URL:-}" ] || [ -z "${AGE_PUBLIC_KEY:-}" ]; then
             echo "::error::SUPABASE_DB_POOLER_URL and AGE_PUBLIC_KEY must be set"
             exit 1
           fi
-          # IPv4 Supavisor Session Pooler (port 5432) only; never the IPv6 direct host.
-          if ! printf '%s' "$SUPABASE_DB_POOLER_URL" | grep -Eq '@[^/?]+:5432(/|\?|$)'; then
-            echo "::error::SUPABASE_DB_POOLER_URL must target the Session Pooler on port 5432"
+          # IPv4 Supavisor Session Pooler (*.pooler.supabase.com:5432) only; rejects the
+          # IPv6 direct host db.<ref>.supabase.co:5432 and the :6543 transaction pooler.
+          if ! printf '%s' "$SUPABASE_DB_POOLER_URL" | grep -Eiq '@[^/?@]*pooler\.supabase\.com:5432(/|\?|$)'; then
+            echo "::error::SUPABASE_DB_POOLER_URL must use the IPv4 Session Pooler host *.pooler.supabase.com on port 5432"
             exit 1
           fi
 
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client age
+      - name: Install tools (PGDG postgresql-client-17 + age)
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y curl ca-certificates gnupg postgresql-common age && sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y postgresql-client-17
+
+      - name: Match pg_dump to server major version
+        run: |
+          set -euo pipefail
+          SERVER_NUM="$(psql "$SUPABASE_DB_POOLER_URL" -Atc "SHOW server_version_num;")"
+          SERVER_MAJOR=$(( SERVER_NUM / 10000 ))
+          echo "Server major: ${SERVER_MAJOR}"
+          if [ "$SERVER_MAJOR" -gt 17 ]; then
+            sudo apt-get install -y "postgresql-client-${SERVER_MAJOR}"
+          fi
+          # pg_wrapper resolves pg_dump to the newest installed client, never older than the server.
+          pg_dump --version
 
       - name: Prepare filenames
         run: |
+          set -euo pipefail
           mkdir -p backups
           STAMP="$(date -u +%Y-%m-%d-%H%M%SZ)"
           echo "RAW_DUMP=backups/eggscellent-${STAMP}.dump" >> "$GITHUB_ENV"
@@ -40,11 +61,13 @@ jobs:
 
       - name: Dump database
         run: |
+          set -euo pipefail
           pg_dump --format=custom --schema=public --no-owner --no-privileges --file "$RAW_DUMP" "$SUPABASE_DB_POOLER_URL"
           test -s "$RAW_DUMP"
 
       - name: Encrypt dump
         run: |
+          set -euo pipefail
           age -r "$AGE_PUBLIC_KEY" -o "$ENC_DUMP" "$RAW_DUMP"
           test -s "$ENC_DUMP"
 

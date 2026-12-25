@@ -16,6 +16,8 @@ Secrets:
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 
+> Database URLs (`SUPABASE_STAGING_DB_URL` here, `SUPABASE_DB_POOLER_URL` for `daily-backup.yml`) MUST use the IPv4 Supavisor Session Pooler host `*.pooler.supabase.com:5432`. Never use the IPv6-only direct host `db.<ref>.supabase.co:5432` (GitHub runners have no IPv6) or the `:6543` transaction pooler; both workflows reject them.
+
 Vars:
 - `STAGING_BASE_URL` (used as `E2E_BASE_URL` by Playwright)
 
@@ -63,9 +65,14 @@ Run it locally with Staging `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `PIN
 ## 5. Rollback (< 2 min Worker rollback)
 
 ```bash
-npx wrangler rollback            # Web Worker (repo root)
-npm --prefix cron-worker exec wrangler rollback   # Cron Worker
+npx wrangler rollback            # Web Worker (run from repo root)
+
+cd cron-worker                   # Cron Worker: reads cron-worker/wrangler.jsonc
+npx wrangler rollback            # targets eggscellent-cron-worker, never the Web Worker
+cd ..
 ```
+
+Equivalent from repo root: `npx wrangler rollback --config cron-worker/wrangler.jsonc`.
 
 Rollback reverts Worker code only. Database migrations are forward-only: fix forward with a new migration, then re-run the workflow (`lockdown.sql` is repeatable).
 

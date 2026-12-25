@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: deploy-staging
   cancel-in-progress: false
@@ -38,23 +42,34 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install postgresql-client
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client
-      - uses: supabase/setup-cli@v1
-        with:
-          version: latest
       - name: Validate required Staging secrets
         run: |
+          set -euo pipefail
           missing=0
           for v in SUPABASE_ACCESS_TOKEN SUPABASE_STAGING_PROJECT_REF SUPABASE_STAGING_DB_PASSWORD SUPABASE_STAGING_DB_URL SUPABASE_STAGING_URL SUPABASE_STAGING_ANON_KEY SUPABASE_STAGING_SERVICE_ROLE_KEY; do
-            if [ -z "${!v}" ]; then
+            if [ -z "${!v:-}" ]; then
               echo "::error::Missing required secret: $v"
               missing=1
             fi
           done
           exit $missing
+      - name: Validate SUPABASE_STAGING_DB_URL targets the IPv4 Session Pooler
+        run: |
+          set -euo pipefail
+          # GitHub-hosted runners have no IPv6: require the Supavisor Session Pooler
+          # (*.pooler.supabase.com:5432); reject db.<ref>.supabase.co and the :6543 transaction pooler.
+          if ! printf '%s' "$SUPABASE_STAGING_DB_URL" | grep -Eiq '@[^/?@]*pooler\.supabase\.com:5432(/|\?|$)'; then
+            echo "::error::SUPABASE_STAGING_DB_URL must use the IPv4 Session Pooler host *.pooler.supabase.com on port 5432"
+            exit 1
+          fi
+      - name: Install postgresql-client
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
       - name: Link Staging project
         run: npx supabase link --project-ref "$SUPABASE_STAGING_PROJECT_REF" --password "$SUPABASE_STAGING_DB_PASSWORD"
       - name: Apply ordered migrations
@@ -85,20 +100,39 @@ jobs:
           cache: npm
       - name: Validate Cloudflare secrets
         run: |
+          set -euo pipefail
           missing=0
           for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
-            if [ -z "${!v}" ]; then
+            if [ -z "${!v:-}" ]; then
               echo "::error::Missing required secret: $v"
               missing=1
             fi
           done
           exit $missing
+      # Root gates run before EITHER Worker ships, so a failing security gate never deploys cron-worker/.
+      - name: Install root dependencies
+        run: npm ci
+      - name: Root typecheck
+        run: npm run typecheck
+      - name: Root security gate
+        run: npm run test:security
+      # working-directory pins Wrangler to cron-worker/wrangler.jsonc (never the root Web Worker config).
+      - name: Install Cron Worker dependencies
+        working-directory: cron-worker
+        run: npm ci
+      - name: Cron Worker typecheck
+        working-directory: cron-worker
+        run: npm run typecheck
       - name: Deploy Cron Worker (first, so the CRON_WORKER binding target is live)
-        run: npm --prefix cron-worker ci && npm --prefix cron-worker run typecheck && npm --prefix cron-worker exec wrangler deploy
+        working-directory: cron-worker
+        run: npx wrangler deploy
       - name: Build and deploy Web Worker
         env:
           APP_ENV: staging # build-time only; runtime vars stay in the Cloudflare Dashboard
-        run: npm ci && npm run typecheck && npm run test:security && npx opennextjs-cloudflare build && npx opennextjs-cloudflare deploy
+        run: |
+          set -euo pipefail
+          npx opennextjs-cloudflare build
+          npx opennextjs-cloudflare deploy
 
   e2e-staging:
     runs-on: ubuntu-latest

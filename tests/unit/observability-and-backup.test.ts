@@ -211,4 +211,16 @@ describe("daily-backup workflow contract", () => {
     expect(yml).toMatch(/if: always\(\)[\s\S]*rm -f backups\/\*\.dump/);
     expect(yml).toMatch(/permissions:\s*\n\s+contents: read/);
   });
+
+  it("requires the IPv4 Session Pooler and a PGDG client never older than the server", () => {
+    expect(yml).toContain("pooler\\.supabase\\.com:5432");
+    expect(yml).toContain("grep -Eiq");
+    expect(yml).toContain("apt.postgresql.org.sh");
+    expect(yml).toContain("postgresql-client-17");
+    expect(yml).not.toMatch(/postgresql-client(?![-\w])/);
+    expect(yml).toContain('SHOW server_version_num;');
+    expect(yml).toContain("postgresql-client-${SERVER_MAJOR}");
+    expect(yml).toMatch(/^defaults:\s*\n\s+run:\s*\n\s+shell: bash/m);
+    expect(yml).toContain("set -euo pipefail");
+  });
 });
