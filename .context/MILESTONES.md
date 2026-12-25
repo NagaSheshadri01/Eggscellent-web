@@ -17,7 +17,7 @@
   - Extend `src/server/domain/geo.service.ts` with strict GeoJSON closed-ring validation (`>= 4` vertices, first coord === last coord, finite bounds) and synchronous keyset-paginated (`<= 500` rows/page) active-address `@turf/*` re-evaluation returning newly unserviceable active subscriber count (PRD-046, PRD-109, PRD-149).
   - Add unit tests in `tests/unit/admin-config-foundation.test.ts`.
 
-- [ ] **M5.2 — Admin Catalog CRUD, Stock Toggles, Variant Archive/Migrate & WebP Photo Upload APIs**
+- [x] **M5.2 — Admin Catalog CRUD, Stock Toggles, Variant Archive/Migrate & WebP Photo Upload APIs**
   - Create `src/server/domain/admin-catalog.service.ts` (`import 'server-only'`) covering parent/variant CRUD (including Admin-only `batch_number` & `compliance_notes`), `OPERATIONS_STAFF` stock-toggle-only path (`one_time_in_stock`, `subscription_in_stock`), `subscription_price_paise` affected-subscriber count response, `rpc_archive_variant_with_migration`, magic-byte verified WebP photo upload (streaming 1 MB cap, Supabase Storage in Dev), audit logging, and catalog cache revalidation (PRD-008, PRD-045, PRD-162).
   - Create `/api/admin/catalog/parents`, `/api/admin/catalog/parents/[id]`, `/api/admin/catalog/variants`, `/api/admin/catalog/variants/[id]`, `/api/admin/catalog/variants/[id]/archive`, and `/api/admin/catalog/upload-image` (split into M5.2a/M5.2b if needed to honor 6-file cap).
   - Add unit tests in `tests/unit/admin-catalog-api.test.ts`.

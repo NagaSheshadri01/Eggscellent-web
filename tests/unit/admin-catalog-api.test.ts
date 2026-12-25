@@ -79,6 +79,9 @@ vi.mock('next/cache', () => ({ revalidatePath: (...a: unknown[]) => revalidatePa
 import { GET as parentsGET, POST as parentsPOST } from '@/app/api/admin/catalog/parents/route';
 import { PATCH as parentPATCH } from '@/app/api/admin/catalog/parents/[id]/route';
 import { POST as variantsPOST } from '@/app/api/admin/catalog/variants/route';
+import { PATCH as variantPATCH } from '@/app/api/admin/catalog/variants/[id]/route';
+import { POST as archivePOST } from '@/app/api/admin/catalog/variants/[id]/archive/route';
+import { POST as uploadPOST } from '@/app/api/admin/catalog/upload-image/route';
 import {
   archiveProductVariant,
   updateProductVariant,
@@ -297,5 +300,177 @@ describe('uploadProductImage', () => {
     await expect(uploadProductImage(actor, new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]))).rejects.toMatchObject({ status: 400 });
     await expect(uploadProductImage(actor, new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'))).rejects.toMatchObject({ status: 400 });
     expect(uploads).toHaveLength(0);
+  });
+});
+
+const MISSING = '99999999-9999-4999-8999-999999999999';
+
+describe('PATCH /api/admin/catalog/variants/[id]', () => {
+  const url = `/api/admin/catalog/variants/${V1}`;
+
+  it('SUPER_ADMIN price edit returns affected count + shortcut, audits and revalidates', async () => {
+    store.subscriptions = [{ id: 's1', variant_id: V1, status: 'ACTIVE' }];
+    const res = await variantPATCH(req('PATCH', url, { subscription_price_paise: 700 }), ctx(V1));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await json(res);
+    expect(body.affected_active_subscriber_count).toBe(1);
+    expect(body.campaign_shortcut_url).toBe(`/admin/campaigns?variant_id=${V1}`);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CATALOG_VARIANT_UPDATED', target_id: V1 }));
+    expect(revalidatePath).toHaveBeenCalled();
+  });
+
+  it('rejects merged MRP violation with 400', async () => {
+    expect((await variantPATCH(req('PATCH', url, { mrp_paise: 500 }), ctx(V1))).status).toBe(400);
+  });
+
+  it('OPERATIONS_STAFF stock-only toggle succeeds and is audited as stock toggle', async () => {
+    role = 'OPERATIONS_STAFF';
+    const res = await variantPATCH(req('PATCH', url, { one_time_in_stock: false }), ctx(V1));
+    expect(res.status).toBe(200);
+    expect(store.product_variants![0]!.one_time_in_stock).toBe(false);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CATALOG_VARIANT_STOCK_TOGGLED' }));
+  });
+
+  it.each([
+    { one_time_price_paise: 100 },
+    { mrp_paise: 5000 },
+    { one_time_stock_count: 5 },
+    { allow_one_time: false },
+    { one_time_in_stock: false, mrp_paise: 5000 },
+  ])('OPERATIONS_STAFF cannot edit %j (403, no write)', async (patch) => {
+    role = 'OPERATIONS_STAFF';
+    const res = await variantPATCH(req('PATCH', url, patch), ctx(V1));
+    expect(res.status).toBe(403);
+    expect((await json(res)).error.code).toBe('FORBIDDEN');
+    expect(store.product_variants![0]!.mrp_paise).toBe(1000);
+    expect(writeAuditLog).not.toHaveBeenCalled();
+  });
+
+  it.each([['CUSTOMER', 403], ['DELIVERY_PARTNER', 403], ['NONE', 401]])('role %s -> %i', async (r, status) => {
+    role = r;
+    expect((await variantPATCH(req('PATCH', url, { one_time_in_stock: true }), ctx(V1))).status).toBe(status);
+  });
+
+  it('rejects CSRF, unknown key, oversize, bad uuid and missing variant', async () => {
+    const csrf = await variantPATCH(req('PATCH', url, { one_time_in_stock: true }, { origin: 'https://evil.test' }), ctx(V1));
+    expect(csrf.status).toBe(403);
+    expect((await json(csrf)).error.code).toBe('ORIGIN_MISMATCH');
+    expect((await variantPATCH(req('PATCH', url, { bogus: 1 }), ctx(V1))).status).toBe(400);
+    expect((await variantPATCH(req('PATCH', url, { label: 'x'.repeat(9000) }), ctx(V1))).status).toBe(413);
+    expect((await variantPATCH(req('PATCH', url, { label: 'x' }), ctx('not-a-uuid'))).status).toBe(400);
+    expect((await variantPATCH(req('PATCH', url, { label: 'x' }), ctx(MISSING))).status).toBe(404);
+  });
+});
+
+describe('POST /api/admin/catalog/variants/[id]/archive', () => {
+  const url = `/api/admin/catalog/variants/${V1}/archive`;
+
+  it('archives without migration, omitting p_migrate_to_variant_id', async () => {
+    const res = await archivePOST(req('POST', url, {}), ctx(V1));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(rpcCalls[0]!.args).not.toHaveProperty('p_migrate_to_variant_id');
+  });
+
+  it('archives with migration, returning migrated_count, audit and revalidate', async () => {
+    const res = await archivePOST(req('POST', url, { migrate_to_variant_id: V2 }), ctx(V1));
+    expect(res.status).toBe(200);
+    expect((await json(res)).migrated_count).toBe(2);
+    expect(rpcCalls[0]!.args.p_migrate_to_variant_id).toBe(V2);
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CATALOG_VARIANT_ARCHIVED' }));
+    expect(revalidatePath).toHaveBeenCalled();
+  });
+
+  it('maps blocked archive to 409 without leaking SQL', async () => {
+    rpcResult = { data: null, error: { message: 'ACTIVE_SUBSCRIBERS_EXIST: select * from secret_table' } };
+    const res = await archivePOST(req('POST', url, {}), ctx(V1));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await json(res))).not.toContain('secret_table');
+  });
+
+  it.each([['OPERATIONS_STAFF', 403], ['CUSTOMER', 403], ['NONE', 401]])('role %s -> %i', async (r, status) => {
+    role = r;
+    expect((await archivePOST(req('POST', url, {}), ctx(V1))).status).toBe(status);
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it('rejects CSRF, unknown key and bad uuid', async () => {
+    const csrf = await archivePOST(req('POST', url, {}, { origin: 'https://evil.test' }), ctx(V1));
+    expect(csrf.status).toBe(403);
+    expect((await archivePOST(req('POST', url, { extra: 1 }), ctx(V1))).status).toBe(400);
+    expect((await archivePOST(req('POST', url, {}), ctx('not-a-uuid'))).status).toBe(400);
+  });
+});
+
+describe('POST /api/admin/catalog/upload-image', () => {
+  const url = '/api/admin/catalog/upload-image';
+  const webp = (n: number) => {
+    const b = new Uint8Array(n);
+    b.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+    return b;
+  };
+  const upload = async (fields: Array<[string, Blob | string, string?]>, headers: Record<string, string> = {}) => {
+    const form = new FormData();
+    for (const [k, v, name] of fields) {
+      if (typeof v === 'string') form.append(k, v);
+      else form.append(k, v, name);
+    }
+    const serialized = new Response(form);
+    const contentType = serialized.headers.get('content-type') ?? '';
+    const bytes = new Uint8Array(await serialized.arrayBuffer());
+    return new Request(`${ORIGIN}${url}`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': contentType, ...headers },
+      body: bytes,
+    });
+  };
+  const fileOf = (bytes: Uint8Array, type = 'image/png', name = 'evil.php') => [['file', new Blob([bytes as BlobPart], { type }), name]] as Array<[string, Blob, string]>;
+
+  it('stores valid WebP at server-generated path despite spoofed filename/type', async () => {
+    const res = await uploadPOST(await upload(fileOf(webp(4096))));
+    expect(res.status).toBe(201);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await json(res);
+    expect(body.storage_path).toMatch(/^products\/[0-9a-f-]{36}\.webp$/);
+    expect(uploads[0]!.path).toBe(body.storage_path);
+    expect(uploads[0]!.opts).toMatchObject({ contentType: 'image/webp', upsert: false });
+    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'CATALOG_IMAGE_UPLOADED' }));
+  });
+
+  it('rejects >1 MB multipart with 413 and >150 KB WebP with 413', async () => {
+    const big = await uploadPOST(await upload(fileOf(webp(1024 * 1024 + 1024))));
+    expect(big.status).toBe(413);
+    expect((await json(big)).error.code).toBe('PAYLOAD_TOO_LARGE');
+    const mid = await uploadPOST(await upload(fileOf(webp(150 * 1024 + 1))));
+    expect(mid.status).toBe(413);
+    expect(uploads).toHaveLength(0);
+  });
+
+  it('rejects disguised SVG/JPEG bytes with 400', async () => {
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    expect((await uploadPOST(await upload(fileOf(svg, 'image/webp', 'a.webp')))).status).toBe(400);
+    expect((await uploadPOST(await upload(fileOf(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), 'image/webp', 'a.webp')))).status).toBe(400);
+    expect(uploads).toHaveLength(0);
+  });
+
+  it('rejects extra field, missing file and non-multipart content type with 400', async () => {
+    expect((await uploadPOST(await upload([...fileOf(webp(2048)), ['alt', 'x']]))).status).toBe(400);
+    expect((await uploadPOST(await upload([['other', 'x']]))).status).toBe(400);
+    expect((await uploadPOST(await upload([['file', 'just-a-string']]))).status).toBe(400);
+    expect((await uploadPOST(req('POST', url, { a: 1 }))).status).toBe(400);
+    expect(uploads).toHaveLength(0);
+  });
+
+  it.each([['OPERATIONS_STAFF', 403], ['CUSTOMER', 403], ['NONE', 401]])('role %s -> %i', async (r, status) => {
+    role = r;
+    expect((await uploadPOST(await upload(fileOf(webp(2048))))).status).toBe(status);
+    expect(uploads).toHaveLength(0);
+  });
+
+  it('rejects CSRF', async () => {
+    const res = await uploadPOST(await upload(fileOf(webp(2048)), { origin: 'https://evil.test' }));
+    expect(res.status).toBe(403);
+    expect((await json(res)).error.code).toBe('ORIGIN_MISMATCH');
   });
 });
