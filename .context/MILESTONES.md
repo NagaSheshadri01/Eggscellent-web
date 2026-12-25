@@ -32,7 +32,7 @@
   - Create `/api/admin/staff`, `/api/admin/staff/[id]`, `/api/admin/staff/[id]/reveal-pin`, `/api/admin/deletions`, and `/api/admin/deletions/[id]/approve`.
   - Add unit tests in `tests/unit/admin-staff-deletions-api.test.ts`.
 
-- [ ] **M5.5 — Admin Notification Campaigns & 7-Job Automation Control APIs**
+- [x] **M5.5 — Admin Notification Campaigns & 7-Job Automation Control APIs**
   - Create `src/server/domain/admin-automation.service.ts` (`import 'server-only'`) covering `SUPER_ADMIN`-only Campaign Builder CRUD, live audience & WhatsApp cost preview, 100% SQL `rpc_fanout_campaign`, 7-job `automation_schedules` read/patch (including `MORNING_CUTOFF` `target_delivery_date`), manual "Run Now" strictly via private Cloudflare Workers RPC Service Binding (`CRON_WORKER`), and audit logging (PRD-048, PRD-068, PRD-152).
   - Create `/api/admin/campaigns`, `/api/admin/campaigns/[id]/send`, `/api/admin/automation`, `/api/admin/automation/[job_key]`, and `/api/admin/automation/[job_key]/run`.
   - Add unit tests in `tests/unit/admin-campaigns-automation-api.test.ts`.

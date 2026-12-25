@@ -59,9 +59,11 @@ vi.mock('@/server/auth/guards', () => ({ requireApiRole: (...a: unknown[]) => re
 vi.mock('@/server/http/redact', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
 const writeAuditLog = vi.fn(async (..._a: unknown[]) => undefined);
 vi.mock('@/server/domain/export.service', () => ({ writeAuditLog: (...a: unknown[]) => writeAuditLog(...a) }));
+let cronEnv: Record<string, unknown> | null = null;
 vi.mock('@opennextjs/cloudflare', () => ({
   getCloudflareContext: async () => {
-    throw new Error('no cloudflare context');
+    if (!cronEnv) throw new Error('no cloudflare context');
+    return { env: cronEnv };
   },
 }));
 
@@ -74,7 +76,11 @@ import {
   runAutomationJob,
   updateAutomationSchedule,
 } from '@/server/domain/admin-automation.service';
+import { GET as automationGET } from '@/app/api/admin/automation/route';
+import { PATCH as automationPATCH } from '@/app/api/admin/automation/[job_key]/route';
+import { POST as automationRunPOST } from '@/app/api/admin/automation/[job_key]/run/route';
 import { HttpError } from '@/server/http/errors';
+import { addIstDays, formatIstDate } from '@/shared/utils/istTime';
 
 const ORIGIN = 'https://eggscellent.test';
 process.env.APP_ORIGIN = ORIGIN;
@@ -103,6 +109,7 @@ const validCampaign = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  cronEnv = null;
   inserts.length = 0;
   role = 'SUPER_ADMIN';
   requireApiRole.mockImplementation(async (_r: Request, allowed: string[]) => {
@@ -119,6 +126,7 @@ beforeEach(() => {
   store.automation_schedules = [
     { job_key: 'PG_EXPIRY', is_enabled: true, config_json: { timeout_minutes: 15 } },
     { job_key: 'MORNING_CUTOFF', is_enabled: true, config_json: {} },
+    { job_key: 'WHATSAPP_OUTBOX', is_enabled: true, config_json: { batch_size: 10 } },
     { job_key: 'POD_CLEANUP', is_enabled: true, config_json: { retention_days: 30 } },
     { job_key: 'DB_HYGIENE_CLEANUP', is_enabled: true, config_json: { last_db_size_bytes: 400 * 1024 * 1024 } },
   ];
@@ -224,7 +232,7 @@ describe('automation service', () => {
   it('lists jobs with dead-letter and DB size badges', async () => {
     store.notification_outbox = Array.from({ length: 11 }, (_, i) => ({ id: String(i), status: 'FAILED' }));
     const out = await listAutomationSchedules(new Date('2026-12-25T10:00:00Z'));
-    expect(out.jobs.map((j) => j.job_key)).toEqual(['DB_HYGIENE_CLEANUP', 'MORNING_CUTOFF', 'PG_EXPIRY', 'POD_CLEANUP']);
+    expect(out.jobs.map((j) => j.job_key)).toEqual(['DB_HYGIENE_CLEANUP', 'MORNING_CUTOFF', 'PG_EXPIRY', 'POD_CLEANUP', 'WHATSAPP_OUTBOX']);
     expect(out.badges.whatsapp_dead_letter_failed_count).toBe(11);
     expect(out.badges.whatsapp_dead_letter_alert).toBe(true);
     expect(out.badges.db_size_alert).toBe(true);
@@ -269,5 +277,133 @@ describe('automation service', () => {
     ).rejects.toMatchObject({ status: 400 });
     await expect(runAutomationJob(actor, 'PG_EXPIRY', {})).rejects.toMatchObject({ status: 503, code: 'CRON_BINDING_UNAVAILABLE' });
     await expect(runAutomationJob(actor, 'NOPE', {}, null, { cronBinding: { runJob } })).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+const jctx = (job_key: string) => ({ params: Promise.resolve({ job_key }) });
+const BAD_ORIGIN = { origin: 'https://evil.test' };
+
+describe('GET /api/admin/automation', () => {
+  it('returns jobs, badges and cutoff window for SUPER_ADMIN', async () => {
+    store.notification_outbox = Array.from({ length: 11 }, (_, i) => ({ id: String(i), status: 'FAILED' }));
+    const res = await automationGET(req('GET', '/api/admin/automation'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const body = await json(res);
+    expect(body.jobs).toHaveLength(5);
+    expect(body.badges.whatsapp_dead_letter_failed_count).toBe(11);
+    expect(body.badges.whatsapp_dead_letter_alert).toBe(true);
+    expect(body.badges.db_size_alert).toBe(true);
+    expect(body.morning_cutoff_window.default_target_date).toBeTruthy();
+  });
+
+  it('rejects other roles and unauthenticated', async () => {
+    for (const r of ['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER']) {
+      role = r;
+      expect((await automationGET(req('GET', '/api/admin/automation'))).status).toBe(403);
+    }
+    role = 'NONE';
+    expect((await automationGET(req('GET', '/api/admin/automation'))).status).toBe(401);
+  });
+});
+
+describe('PATCH /api/admin/automation/[job_key]', () => {
+  const patch = (key: string, body: unknown, headers: Record<string, string> = {}) =>
+    automationPATCH(req('PATCH', `/api/admin/automation/${key}`, body, headers), jctx(key));
+
+  it('updates MORNING_CUTOFF, PG_EXPIRY and WHATSAPP_OUTBOX and audits', async () => {
+    const a = await patch('MORNING_CUTOFF', { is_enabled: false });
+    expect(a.status).toBe(200);
+    expect(a.headers.get('cache-control')).toBe('private, no-store');
+    const b = await patch('PG_EXPIRY', { config_json: { timeout_minutes: 30 } });
+    expect(b.status).toBe(200);
+    expect((await json(b)).job.config_json).toEqual({ timeout_minutes: 30 });
+    const c = await patch('WHATSAPP_OUTBOX', { config_json: { extra: 'x' } });
+    expect((await json(c)).job.config_json).toEqual({ batch_size: 10, extra: 'x' });
+    expect(auditActions().filter((x) => x === 'AUTOMATION_SCHEDULE_UPDATED')).toHaveLength(3);
+  });
+
+  it('rejects invalid input', async () => {
+    expect((await patch('NOPE', { is_enabled: true })).status).toBe(400);
+    expect((await patch('PG_EXPIRY', { config_json: { timeout_minutes: 2 } })).status).toBe(400);
+    expect((await patch('POD_CLEANUP', { config_json: { retention_days: 1000 } })).status).toBe(400);
+    expect((await patch('PG_EXPIRY', { bogus: 1 })).status).toBe(400);
+    const big = await patch('PG_EXPIRY', { config_json: { note: 'x'.repeat(5000) } });
+    expect(big.status).toBe(413);
+    store.automation_schedules = store.automation_schedules!.filter((j) => j.job_key !== 'POD_CLEANUP');
+    expect((await patch('POD_CLEANUP', { is_enabled: true })).status).toBe(404);
+  });
+
+  it('rejects CSRF, wrong role and unauthenticated', async () => {
+    const csrf = await patch('PG_EXPIRY', { is_enabled: true }, BAD_ORIGIN);
+    expect(csrf.status).toBe(403);
+    expect((await json(csrf)).error.code).toBe('ORIGIN_MISMATCH');
+    role = 'OPERATIONS_STAFF';
+    expect((await patch('PG_EXPIRY', { is_enabled: true })).status).toBe(403);
+    role = 'NONE';
+    expect((await patch('PG_EXPIRY', { is_enabled: true })).status).toBe(401);
+  });
+});
+
+describe('POST /api/admin/automation/[job_key]/run', () => {
+  const run = (key: string, body?: unknown, headers: Record<string, string> = {}) =>
+    automationRunPOST(req('POST', `/api/admin/automation/${key}/run`, body, headers), jctx(key));
+  const bind = () => {
+    const runJob = vi.fn(async (jobKey: string) => ({ ok: true as const, skipped: false as const, jobKey, executedAt: 'now' }));
+    cronEnv = { CRON_WORKER: { runJob } };
+    return runJob;
+  };
+
+  it('runs PG_EXPIRY with empty body or {}', async () => {
+    const runJob = bind();
+    const a = await run('PG_EXPIRY');
+    expect(a.status).toBe(200);
+    expect(a.headers.get('cache-control')).toBe('private, no-store');
+    expect((await run('PG_EXPIRY', {})).status).toBe(200);
+    expect(runJob).toHaveBeenCalledWith('PG_EXPIRY', undefined);
+    expect(auditActions().filter((x) => x === 'AUTOMATION_JOB_TRIGGERED')).toHaveLength(2);
+  });
+
+  it('runs MORNING_CUTOFF with a valid target date', async () => {
+    const runJob = bind();
+    const tomorrow = addIstDays(formatIstDate(new Date()), 1);
+    const res = await run('MORNING_CUTOFF', { target_delivery_date: tomorrow });
+    expect(res.status).toBe(200);
+    expect(runJob).toHaveBeenCalledWith('MORNING_CUTOFF', { targetDeliveryDate: tomorrow });
+  });
+
+  it('rejects invalid input', async () => {
+    bind();
+    expect((await run('PG_EXPIRY', { target_delivery_date: addIstDays(formatIstDate(new Date()), 1) })).status).toBe(400);
+    expect((await run('NOPE', {})).status).toBe(400);
+    expect((await run('PG_EXPIRY', { bogus: 1 })).status).toBe(400);
+    expect((await run('PG_EXPIRY', '{not json')).status).toBe(400);
+    expect((await run('PG_EXPIRY', { pad: 'x'.repeat(3000) })).status).toBe(413);
+  });
+
+  it('maps binding failures', async () => {
+    expect(cronEnv).toBeNull();
+    const missing = await run('PG_EXPIRY', {});
+    expect(missing.status).toBe(503);
+    expect((await json(missing)).error.code).toBe('CRON_BINDING_UNAVAILABLE');
+    cronEnv = {
+      CRON_WORKER: {
+        runJob: async () => {
+          throw new Error('boom');
+        },
+      },
+    };
+    const failed = await run('PG_EXPIRY', {});
+    expect(failed.status).toBe(502);
+    expect((await json(failed)).error.code).toBe('CRON_JOB_FAILED');
+  });
+
+  it('rejects CSRF, wrong role and unauthenticated', async () => {
+    bind();
+    expect((await run('PG_EXPIRY', {}, BAD_ORIGIN)).status).toBe(403);
+    role = 'OPERATIONS_STAFF';
+    expect((await run('PG_EXPIRY', {})).status).toBe(403);
+    role = 'NONE';
+    expect((await run('PG_EXPIRY', {})).status).toBe(401);
   });
 });
