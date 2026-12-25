@@ -1,0 +1,71 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import playwrightConfig from "../../playwright.config";
+
+const root = resolve(__dirname, "../..");
+const workflow = readFileSync(resolve(root, ".github/workflows/deploy-staging.yml"), "utf8");
+const checklist = readFileSync(resolve(root, "docs/STAGING_CHECKLIST.md"), "utf8");
+
+function idx(text: string, needle: string): number {
+  const i = text.indexOf(needle);
+  expect(i, `missing: ${needle}`).toBeGreaterThanOrEqual(0);
+  return i;
+}
+
+describe("deploy-staging workflow contract", () => {
+  it("is least-privilege, staging-scoped and manually dispatchable", () => {
+    expect(workflow).toMatch(/^permissions:\s*\n\s+contents: read/m);
+    expect(workflow).toContain("environment: staging");
+    expect(workflow).toContain("workflow_dispatch:");
+    expect(workflow).toContain("run_e2e:");
+    expect(workflow).toContain("group: deploy-staging");
+    expect(workflow).toContain("cancel-in-progress: false");
+  });
+
+  it("orders push -> lockdown -> permission gate -> deploy-workers", () => {
+    const push = idx(workflow, "supabase db push");
+    const lockdown = idx(workflow, "supabase/migrations/lockdown.sql");
+    const gate = idx(workflow, "tests/db/suite1-lockdown.test.ts");
+    const deploy = idx(workflow, "deploy-workers:");
+    expect(push).toBeLessThan(lockdown);
+    expect(lockdown).toBeLessThan(gate);
+    expect(gate).toBeLessThan(deploy);
+    expect(workflow).toContain("needs: [db-migrate-and-lockdown]");
+  });
+
+  it("deploys the cron worker before the web worker", () => {
+    expect(idx(workflow, "wrangler deploy")).toBeLessThan(idx(workflow, "opennextjs-cloudflare deploy"));
+  });
+
+  it("never references forbidden secrets", () => {
+    expect(workflow).not.toContain("AGE_PRIVATE_KEY");
+    expect(workflow).not.toContain("NEXT_PUBLIC_SUPABASE_");
+  });
+});
+
+describe("staging checklist", () => {
+  it("documents the required operational items", () => {
+    for (const term of [
+      "keep_vars",
+      "lockdown.sql",
+      "bootstrap-super-admin.ts",
+      "wrangler rollback",
+      "PIN_ENCRYPTION_KEY_V1",
+    ]) {
+      expect(checklist).toContain(term);
+    }
+    expect(checklist.split("\n").length).toBeLessThanOrEqual(120);
+  });
+});
+
+describe("playwright config", () => {
+  it("configures desktop and 375px mobile projects", () => {
+    expect(playwrightConfig.testDir).toMatch(/tests\/e2e$/);
+    const projects = playwrightConfig.projects ?? [];
+    const desktop = projects.find((p) => p.name === "desktop-chromium");
+    const mobile = projects.find((p) => p.name === "mobile-375");
+    expect(desktop?.use?.viewport).toEqual({ width: 1280, height: 800 });
+    expect(mobile?.use?.viewport).toEqual({ width: 375, height: 812 });
+  });
+});

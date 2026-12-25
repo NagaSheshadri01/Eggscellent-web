@@ -1,0 +1,74 @@
+# Staging Ops Checklist
+
+Workflow: `.github/workflows/deploy-staging.yml` (push to `staging` or manual `workflow_dispatch`, optional `run_e2e`).
+Order: migrate -> `lockdown.sql` -> SQL Permission Gate -> Cron Worker -> Web Worker -> (optional) E2E.
+
+## 1. GitHub Environment `staging`
+
+Secrets:
+- `SUPABASE_ACCESS_TOKEN`
+- `SUPABASE_STAGING_PROJECT_REF`
+- `SUPABASE_STAGING_DB_PASSWORD`
+- `SUPABASE_STAGING_DB_URL`
+- `SUPABASE_STAGING_URL`
+- `SUPABASE_STAGING_ANON_KEY`
+- `SUPABASE_STAGING_SERVICE_ROLE_KEY`
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+
+Vars:
+- `STAGING_BASE_URL` (used as `E2E_BASE_URL` by Playwright)
+
+## 2. Cloudflare Dashboard (Web Worker AND Cron Worker)
+
+Runtime vars (Dashboard only):
+- `APP_ENV=staging`
+- `MAINTENANCE_MODE=OFF`
+- `APP_ORIGIN` (exact Staging origin, e.g. `https://<staging-host>`)
+- `WORKER_TIER=free`
+
+Runtime secrets:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `PIN_ENCRYPTION_KEY_V1`
+- `PHONE_RESTRICTION_HMAC_KEY`
+- `TURNSTILE_SECRET_KEY`
+- `SENTRY_DSN`
+
+Turnstile: create a Staging widget; set its site key as the public Turnstile site key build/runtime value and its secret as `TURNSTILE_SECRET_KEY`.
+
+> `keep_vars: true` is set in both `wrangler.jsonc` files and preserves Dashboard variables on deploy.
+> `wrangler.jsonc` must contain ZERO hardcoded `APP_ENV` / `MAINTENANCE_MODE`: any `vars` entry overwrites the Dashboard value.
+> The workflow passes `APP_ENV=staging` as a build-time env only.
+
+## 3. One-Time Bootstrap
+
+After the first successful deploy, create the initial SUPER_ADMIN (with encrypted PIN):
+
+```bash
+npx tsx scripts/bootstrap-super-admin.ts
+```
+
+Run it locally with Staging `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `PIN_ENCRYPTION_KEY_V1` in the shell environment. Never commit these values.
+
+## 4. Verify After Deploy
+
+- [ ] `db-migrate-and-lockdown` green, including `tests/db/suite1-lockdown.test.ts`
+- [ ] `/` loads; `/admin` returns 404 without a session cookie (stealth 404)
+- [ ] `/api/catalog` returns data without `batch_number` / `compliance_notes`
+- [ ] Admin login with bootstrapped SUPER_ADMIN works
+- [ ] Cron Worker `*/2 * * * *` trigger fires (Dashboard logs)
+- [ ] Optional: re-run with `run_e2e = true`
+
+## 5. Rollback (< 2 min Worker rollback)
+
+```bash
+npx wrangler rollback            # Web Worker (repo root)
+npm --prefix cron-worker exec wrangler rollback   # Cron Worker
+```
+
+Rollback reverts Worker code only. Database migrations are forward-only: fix forward with a new migration, then re-run the workflow (`lockdown.sql` is repeatable).
+
+## 6. Disaster Recovery (PRD-170)
+
+Restore the latest encrypted daily backup (`daily-backup.yml`) into a fresh Supabase project, then re-apply `supabase/migrations/lockdown.sql` and re-run the SQL Permission Gate. Follow the restore runbook and reconcile with the `SKIPPED_RESTORE` marker before re-pointing Staging secrets and redeploying.

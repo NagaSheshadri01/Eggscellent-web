@@ -1,0 +1,125 @@
+name: Deploy Staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: Run Playwright E2E against Staging after deploy
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  db-migrate-and-lockdown:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 20
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_STAGING_PROJECT_REF: ${{ secrets.SUPABASE_STAGING_PROJECT_REF }}
+      SUPABASE_STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+      SUPABASE_STAGING_DB_URL: ${{ secrets.SUPABASE_STAGING_DB_URL }}
+      SUPABASE_STAGING_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+      SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+      SUPABASE_STAGING_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install postgresql-client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Validate required Staging secrets
+        run: |
+          missing=0
+          for v in SUPABASE_ACCESS_TOKEN SUPABASE_STAGING_PROJECT_REF SUPABASE_STAGING_DB_PASSWORD SUPABASE_STAGING_DB_URL SUPABASE_STAGING_URL SUPABASE_STAGING_ANON_KEY SUPABASE_STAGING_SERVICE_ROLE_KEY; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing required secret: $v"
+              missing=1
+            fi
+          done
+          exit $missing
+      - name: Link Staging project
+        run: npx supabase link --project-ref "$SUPABASE_STAGING_PROJECT_REF" --password "$SUPABASE_STAGING_DB_PASSWORD"
+      - name: Apply ordered migrations
+        run: npx supabase db push --include-all
+      - name: Apply repeatable lockdown
+        run: psql "$SUPABASE_STAGING_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/lockdown.sql
+      - name: SQL Permission Gate (live Staging)
+        env:
+          TEST_DATABASE_URL: ${{ secrets.SUPABASE_STAGING_DB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_STAGING_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_STAGING_SERVICE_ROLE_KEY }}
+        run: npx vitest run tests/db/suite1-lockdown.test.ts
+
+  deploy-workers:
+    runs-on: ubuntu-latest
+    environment: staging
+    needs: [db-migrate-and-lockdown]
+    timeout-minutes: 25
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Validate Cloudflare secrets
+        run: |
+          missing=0
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing required secret: $v"
+              missing=1
+            fi
+          done
+          exit $missing
+      - name: Deploy Cron Worker (first, so the CRON_WORKER binding target is live)
+        run: npm --prefix cron-worker ci && npm --prefix cron-worker run typecheck && npm --prefix cron-worker exec wrangler deploy
+      - name: Build and deploy Web Worker
+        env:
+          APP_ENV: staging # build-time only; runtime vars stay in the Cloudflare Dashboard
+        run: npm ci && npm run typecheck && npm run test:security && npx opennextjs-cloudflare build && npx opennextjs-cloudflare deploy
+
+  e2e-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    needs: [deploy-workers]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_e2e == true }}
+    timeout-minutes: 20
+    env:
+      E2E_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          if-no-files-found: ignore

@@ -10,7 +10,8 @@
     "test": "vitest",
     "test:unit": "vitest run tests/unit",
     "test:db": "vitest run tests/db",
-    "test:security": "vitest run tests/security"
+    "test:security": "vitest run tests/security",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.21.2",
@@ -34,6 +35,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
