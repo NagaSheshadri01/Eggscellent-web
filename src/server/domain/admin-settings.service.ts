@@ -1,7 +1,11 @@
 import 'server-only';
 import { revalidatePath } from 'next/cache';
 import { writeAuditLog } from '@/server/domain/export.service';
-import { reevaluateAllActiveAddresses, validateServiceZoneGeometry } from '@/server/domain/geo.service';
+import {
+  reevaluateAllActiveAddresses,
+  validateServiceZoneGeometry,
+  type AddressReevaluationSummary,
+} from '@/server/domain/geo.service';
 import { HttpError } from '@/server/http/errors';
 import { logError } from '@/server/http/redact';
 import { getAdminClient } from '@/server/supabase/adminClient';
@@ -96,11 +100,18 @@ export async function updateServiceZone(
   if (existing.error) throw internal('load service zone failed', existing.error);
   if (!existing.data) throw notFound('Service zone');
   const current = existing.data;
-  validateServiceZoneGeometry(
-    input.polygon_geojson ?? current.polygon_geojson,
-    input.hub_lat ?? current.hub_lat,
-    input.hub_lng ?? current.hub_lng,
-  );
+  const geometryOrActiveChanged =
+    input.polygon_geojson !== undefined ||
+    input.hub_lat !== undefined ||
+    input.hub_lng !== undefined ||
+    (input.is_active !== undefined && input.is_active !== current.is_active);
+  if (geometryOrActiveChanged) {
+    validateServiceZoneGeometry(
+      input.polygon_geojson ?? current.polygon_geojson,
+      input.hub_lat ?? current.hub_lat,
+      input.hub_lng ?? current.hub_lng,
+    );
+  }
   const patch = {
     ...input,
     ...(input.polygon_geojson ? { polygon_geojson: input.polygon_geojson as unknown as NonNullable<Json> } : {}),
@@ -111,7 +122,18 @@ export async function updateServiceZone(
     if (isUniqueViolation(error)) throw duplicateZone();
     throw internal('update service zone failed', error);
   }
-  const reevaluation = await reevaluateAllActiveAddresses();
+  const reevaluation: AddressReevaluationSummary = geometryOrActiveChanged
+    ? await reevaluateAllActiveAddresses()
+    : {
+        totalEvaluated: 0,
+        updatedCount: 0,
+        serviceableCount: 0,
+        unserviceableCount: 0,
+        newlyUnserviceableAddressCount: 0,
+        newlyUnserviceableActiveSubscriberCount: 0,
+        affectedSubscriberUserIds: [],
+        skipped: true,
+      };
   await writeAuditLog({
     action: 'SERVICE_ZONE_UPDATED',
     actor_user_id: actor.userId,

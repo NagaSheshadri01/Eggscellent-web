@@ -4,6 +4,7 @@ type Row = Record<string, any>;
 const store: Record<string, Row[]> = {};
 const pageQueries: Array<{ limit: number | undefined; gt: unknown }> = [];
 const updates: Array<{ id: unknown; patch: Row }> = [];
+const upserts: Array<{ table: string; rows: Row[]; opts: unknown }> = [];
 const inCalls: Array<{ table: string; size: number }> = [];
 
 function builder(table: string) {
@@ -12,7 +13,16 @@ function builder(table: string) {
   let gtVal: unknown;
   let sortById = false;
   let patch: Row | null = null;
+  let upsertRows: Row[] | null = null;
   const run = () => {
+    if (upsertRows) {
+      for (const row of upsertRows) {
+        const found = (store[table] ?? []).find((r) => r.id === row.id);
+        if (found) Object.assign(found, row);
+        else (store[table] ??= []).push({ ...row });
+      }
+      return [];
+    }
     if (patch) {
       const target = (store[table] ?? []).filter((r) => filters.every((f) => f(r)));
       for (const r of target) {
@@ -29,6 +39,9 @@ function builder(table: string) {
   const q: any = {
     select: () => q,
     update: (p: Row) => ((patch = p), q),
+    upsert: (rows: Row[], opts: unknown) => (
+      upserts.push({ table, rows: rows.map((r) => ({ ...r })), opts }), (upsertRows = rows), q
+    ),
     eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
     in: (c: string, vs: unknown[]) => (inCalls.push({ table, size: vs.length }), filters.push((r) => vs.includes(r[c])), q),
     gt: (c: string, v: string) => ((gtVal = v), filters.push((r) => r[c] > v), q),
@@ -43,6 +56,7 @@ function builder(table: string) {
 vi.mock('@/server/supabase/adminClient', () => ({ getAdminClient: () => ({ from: (t: string) => builder(t) }) }));
 
 import {
+  GEO_REEVAL_IN_CHUNK_SIZE,
   GEO_REEVAL_MAX_BATCH_SIZE,
   reevaluateAllActiveAddresses,
   validateServiceZoneGeometry,
@@ -247,15 +261,78 @@ describe('validateServiceZoneGeometry hardening', () => {
 describe('reevaluateAllActiveAddresses', () => {
   const zone = { id: 'z1', name: 'Alwal', hub_lat: 17.05, hub_lng: 78.05, polygon_geojson: poly, is_active: true };
   const addr = (id: string, lat: number, lng: number, serviceable: boolean, zoneId: string | null, km: number, extra: Row = {}) => ({
-    id, lat, lng, is_serviceable: serviceable, service_zone_id: zoneId, distance_km: km, is_deleted: false, ...extra,
+    id, user_id: `user-${id}`, tag: 'Home', recipient_name: 'Ravi', flat_floor: '1A', building_street: 'MG Road',
+    landmark: null, pincode: '500010', lat, lng, is_serviceable: serviceable, service_zone_id: zoneId, distance_km: km,
+    is_default: true, is_deleted: false, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+    ...extra,
   });
+  const pad = (n: number) => String(n).padStart(4, '0');
 
   beforeEach(() => {
     for (const k of Object.keys(store)) delete store[k];
     pageQueries.length = 0;
     updates.length = 0;
+    upserts.length = 0;
     inCalls.length = 0;
     store.service_zones = [zone, { ...zone, id: 'z2', is_active: false }];
+  });
+
+  it('persists each page with ONE bulk upsert carrying every NOT NULL column (zero per-row updates)', async () => {
+    store.addresses = [
+      addr('a1', 17.05, 78.05, true, 'z1', 0), // unchanged
+      addr('a2', 17.06, 78.06, false, null, 3), // becomes serviceable
+      addr('a3', 20, 80, true, 'z1', 4), // becomes unserviceable
+      addr('a4', 20, 80, true, 'z1', 2), // becomes unserviceable
+    ];
+    const summary = await reevaluateAllActiveAddresses({ pageSize: 2 });
+    expect(summary.skipped).toBe(false);
+    expect(updates).toHaveLength(0);
+    expect(upserts).toHaveLength(2);
+    expect(upserts.every((u) => u.table === 'addresses')).toBe(true);
+    expect(upserts.map((u) => u.opts)).toEqual([{ onConflict: 'id' }, { onConflict: 'id' }]);
+    expect(upserts.map((u) => u.rows.map((r) => r.id))).toEqual([['a2'], ['a3', 'a4']]);
+    for (const row of upserts.flatMap((u) => u.rows)) {
+      for (const col of ['user_id', 'tag', 'recipient_name', 'flat_floor', 'building_street', 'pincode', 'lat', 'lng']) {
+        expect(row[col]).not.toBeUndefined();
+        expect(row[col]).not.toBeNull();
+      }
+      expect(typeof row.distance_km).toBe('number');
+      expect(row.distance_km).toBeGreaterThanOrEqual(0);
+      expect(row.updated_at).not.toBe('2026-01-01T00:00:00.000Z');
+      expect(row.created_at).toBe('2026-01-01T00:00:00.000Z');
+    }
+    const a3 = upserts[1]!.rows[0]!;
+    expect(a3).toMatchObject({ is_serviceable: false, service_zone_id: null, distance_km: 4, recipient_name: 'Ravi', is_default: true });
+  });
+
+  it('chunks every .in() call at <= 100 UUIDs (250 addresses / 250 users -> 100/100/50)', async () => {
+    store.addresses = Array.from({ length: 250 }, (_, i) => addr(`a${pad(i)}`, 20, 80, true, 'z1', 1));
+    store.users = Array.from({ length: 250 }, (_, i) => ({ id: `u${pad(i)}`, subscription_address_id: `a${pad(i)}` }));
+    store.subscriptions = Array.from({ length: 250 }, (_, i) => ({ id: `s${pad(i)}`, user_id: `u${pad(i)}`, status: 'ACTIVE' }));
+    const summary = await reevaluateAllActiveAddresses();
+    expect(GEO_REEVAL_IN_CHUNK_SIZE).toBe(100);
+    expect(inCalls.length).toBeGreaterThan(0);
+    expect(inCalls.every((c) => c.size <= GEO_REEVAL_IN_CHUNK_SIZE)).toBe(true);
+    expect(inCalls.filter((c) => c.table === 'users').map((c) => c.size)).toEqual([100, 100, 50]);
+    expect(inCalls.filter((c) => c.table === 'subscriptions').map((c) => c.size)).toEqual([100, 100, 50]);
+    expect(summary.newlyUnserviceableAddressCount).toBe(250);
+    expect(summary.newlyUnserviceableActiveSubscriberCount).toBe(250);
+  });
+
+  it('keyset-paginates ACTIVE subscriptions so subscribers beyond row 1,000 are never truncated', async () => {
+    store.addresses = Array.from({ length: 100 }, (_, i) => addr(`a${pad(i)}`, 20, 80, true, 'z1', 1));
+    store.users = Array.from({ length: 100 }, (_, i) => ({ id: `u${pad(i)}`, subscription_address_id: `a${pad(i)}` }));
+    // 1,000 rows for u0000 first, then 100 rows (one per user) at positions 1,001-1,100.
+    store.subscriptions = [
+      ...Array.from({ length: 1000 }, (_, i) => ({ id: `s${pad(i)}`, user_id: 'u0000', status: 'ACTIVE' })),
+      ...Array.from({ length: 100 }, (_, i) => ({ id: `s${pad(1000 + i)}`, user_id: `u${pad(i)}`, status: 'ACTIVE' })),
+    ];
+    const summary = await reevaluateAllActiveAddresses();
+    expect(inCalls.filter((c) => c.table === 'subscriptions')).toHaveLength(3);
+    expect(summary.newlyUnserviceableActiveSubscriberCount).toBe(100);
+    expect(summary.affectedSubscriberUserIds).toHaveLength(100);
+    expect(new Set(summary.affectedSubscriberUserIds).size).toBe(100);
+    expect(summary.affectedSubscriberUserIds).toContain('u0099');
   });
 
   it('paginates by keyset and only writes diffs', async () => {
@@ -271,10 +348,12 @@ describe('reevaluateAllActiveAddresses', () => {
     expect(pageQueries.map((p) => p.limit)).toEqual([2, 2, 2]);
     expect(pageQueries.map((p) => p.gt)).toEqual([undefined, 'a2', 'a4']);
     expect(summary).toMatchObject({ totalEvaluated: 5, serviceableCount: 3, unserviceableCount: 2, updatedCount: 3, newlyUnserviceableAddressCount: 1 });
-    expect(updates.map((u) => u.id).sort()).toEqual(['a2', 'a3', 'a5']);
-    const a3 = updates.find((u) => u.id === 'a3')!;
-    expect(a3.patch).toEqual({ is_serviceable: false, service_zone_id: null });
+    expect(updates).toHaveLength(0);
+    expect(upserts.flatMap((u) => u.rows.map((r) => r.id)).sort()).toEqual(['a2', 'a3', 'a5']);
+    const a3 = upserts.flatMap((u) => u.rows).find((r) => r.id === 'a3')!;
+    expect(a3).toMatchObject({ is_serviceable: false, service_zone_id: null, distance_km: 4 });
     expect(store.addresses![2]!.distance_km).toBe(4);
+    expect(store.addresses![5]!.is_deleted).toBe(true);
   });
 
   it('clamps page size to 500', async () => {
@@ -299,13 +378,14 @@ describe('reevaluateAllActiveAddresses', () => {
       { id: 'u3', subscription_address_id: 'a3' }, { id: 'u4', subscription_address_id: 'a4' },
     ];
     store.subscriptions = [
-      { user_id: 'u1', status: 'ACTIVE' }, { user_id: 'u1', status: 'ACTIVE' }, { user_id: 'u2', status: 'PAUSED' },
-      { user_id: 'u3', status: 'CANCELLED' }, { user_id: 'u4', status: 'ACTIVE' },
+      { id: 's1', user_id: 'u1', status: 'ACTIVE' }, { id: 's2', user_id: 'u1', status: 'ACTIVE' },
+      { id: 's3', user_id: 'u2', status: 'PAUSED' }, { id: 's4', user_id: 'u3', status: 'CANCELLED' },
+      { id: 's5', user_id: 'u4', status: 'ACTIVE' },
     ];
     const summary = await reevaluateAllActiveAddresses();
     expect(summary.newlyUnserviceableAddressCount).toBe(4);
     expect(summary.newlyUnserviceableActiveSubscriberCount).toBe(1);
     expect(summary.affectedSubscriberUserIds).toEqual(['u1']);
-    expect(inCalls.every((c) => c.size <= 500)).toBe(true);
+    expect(inCalls.every((c) => c.size <= 100)).toBe(true);
   });
 });

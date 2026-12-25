@@ -126,7 +126,7 @@ beforeEach(() => {
   idSeq = 0;
   writes.length = 0;
   role = 'SUPER_ADMIN';
-  reevaluate.mockResolvedValue({ totalEvaluated: 7, newlyUnserviceableActiveSubscriberCount: 2 });
+  reevaluate.mockResolvedValue({ totalEvaluated: 7, newlyUnserviceableActiveSubscriberCount: 2, skipped: false });
   requireApiRole.mockImplementation(async (_r: Request, allowed: string[]) => {
     if (role === 'NONE') throw new HttpError(401, 'UNAUTHENTICATED', 'no');
     if (!allowed.includes(role)) throw new HttpError(403, 'FORBIDDEN', 'nope');
@@ -181,12 +181,40 @@ describe('zones API', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('PATCH updates, validates merged geometry and audits', async () => {
-    const res = await zonePATCH(req('PATCH', `/api/admin/zones/${Z1}`, { name: 'Renamed' }), ctx(Z1));
+  it('PATCH name-only skips re-evaluation, returns zeroed skipped summary and still audits', async () => {
+    const res = await zonePATCH(req('PATCH', `/api/admin/zones/${Z1}`, { name: 'Renamed Zone' }), ctx(Z1));
     expect(res.status).toBe(200);
-    expect(store.service_zones![0]!.name).toBe('Renamed');
+    expect(store.service_zones![0]!.name).toBe('Renamed Zone');
+    expect(reevaluate).not.toHaveBeenCalled();
+    expect((await json(res)).reevaluation).toEqual({
+      totalEvaluated: 0, updatedCount: 0, serviceableCount: 0, unserviceableCount: 0,
+      newlyUnserviceableAddressCount: 0, newlyUnserviceableActiveSubscriberCount: 0,
+      affectedSubscriberUserIds: [], skipped: true,
+    });
+    expect(writeAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SERVICE_ZONE_UPDATED', metadata: expect.objectContaining({ changed_fields: 'name' }) }),
+    );
+  });
+
+  it('PATCH with unchanged is_active skips re-evaluation', async () => {
+    const res = await zonePATCH(req('PATCH', `/api/admin/zones/${Z1}`, { is_active: true }), ctx(Z1));
+    expect(res.status).toBe(200);
+    expect(reevaluate).not.toHaveBeenCalled();
+    expect((await json(res)).reevaluation.skipped).toBe(true);
+  });
+
+  it.each([
+    ['is_active change', { is_active: false }],
+    ['hub move', { hub_lat: 17.55, hub_lng: 78.55 }],
+    ['polygon change', { polygon_geojson: zoneBody.polygon_geojson }],
+  ])('PATCH %s re-evaluates synchronously and audits', async (_n, body) => {
+    const res = await zonePATCH(req('PATCH', `/api/admin/zones/${Z1}`, body), ctx(Z1));
+    expect(res.status).toBe(200);
     expect(reevaluate).toHaveBeenCalledTimes(1);
-    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'SERVICE_ZONE_UPDATED' }));
+    expect((await json(res)).reevaluation.skipped).toBe(false);
+    expect(writeAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SERVICE_ZONE_UPDATED', metadata: expect.objectContaining({ total_evaluated: 7 }) }),
+    );
   });
 
   it('PATCH duplicate -> 409, missing -> 404, bad uuid -> 400', async () => {

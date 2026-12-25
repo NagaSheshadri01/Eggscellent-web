@@ -3,6 +3,7 @@ import booleanPointInPolygon from '@turf/boolean-point-in-polygon';
 import distance from '@turf/distance';
 import { HttpError } from '@/server/http/errors';
 import { getAdminClient } from '@/server/supabase/adminClient';
+import type { TablesInsert } from '@/shared/types/database.types';
 
 type Position = [number, number];
 type Ring = Position[];
@@ -114,6 +115,8 @@ export async function assertServiceableCoordinates(
 }
 
 export const GEO_REEVAL_MAX_BATCH_SIZE = 500 as const;
+/** Max UUIDs per PostgREST `.in()` filter (keeps request URLs bounded). */
+export const GEO_REEVAL_IN_CHUNK_SIZE = 100 as const;
 const GEO_REEVAL_MAX_PAGES = 200;
 
 export interface AddressReevaluationSummary {
@@ -124,6 +127,7 @@ export interface AddressReevaluationSummary {
   newlyUnserviceableAddressCount: number;
   newlyUnserviceableActiveSubscriberCount: number;
   affectedSubscriberUserIds: string[];
+  skipped?: boolean;
 }
 
 const chunk = <T>(items: readonly T[], size: number): T[][] => {
@@ -132,22 +136,59 @@ const chunk = <T>(items: readonly T[], size: number): T[][] => {
   return out;
 };
 
+const subscriberLookupFailed = (): HttpError =>
+  new HttpError(500, 'INTERNAL_ERROR', 'Unable to resolve affected subscribers.');
+const subscriberLookupCeiling = (): HttpError =>
+  new HttpError(500, 'INTERNAL_ERROR', 'Affected subscriber lookup exceeded its page safety ceiling.');
+
 async function findActiveSubscribersForAddresses(addressIds: readonly string[]): Promise<string[]> {
   const db = getAdminClient();
   const userIds = new Set<string>();
-  for (const ids of chunk(addressIds, GEO_REEVAL_MAX_BATCH_SIZE)) {
-    const { data, error } = await db.from('users').select('id').in('subscription_address_id', ids);
-    if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to resolve affected subscribers.');
-    for (const u of data ?? []) userIds.add(u.id);
+  for (const ids of chunk(addressIds, GEO_REEVAL_IN_CHUNK_SIZE)) {
+    let cursor: string | null = null;
+    for (let page = 0; ; page += 1) {
+      if (page >= GEO_REEVAL_MAX_PAGES) throw subscriberLookupCeiling();
+      let query = db
+        .from('users')
+        .select('id')
+        .in('subscription_address_id', ids)
+        .order('id', { ascending: true })
+        .limit(GEO_REEVAL_MAX_BATCH_SIZE);
+      if (cursor !== null) query = query.gt('id', cursor);
+      const { data, error } = await query;
+      if (error) throw subscriberLookupFailed();
+      const rows = data ?? [];
+      for (const u of rows) userIds.add(u.id);
+      if (rows.length < GEO_REEVAL_MAX_BATCH_SIZE) break;
+      cursor = rows[rows.length - 1]!.id;
+    }
   }
   const active = new Set<string>();
-  for (const ids of chunk([...userIds], GEO_REEVAL_MAX_BATCH_SIZE)) {
-    const { data, error } = await db.from('subscriptions').select('user_id').eq('status', 'ACTIVE').in('user_id', ids);
-    if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to resolve affected subscribers.');
-    for (const s of data ?? []) active.add(s.user_id);
+  for (const ids of chunk([...userIds].sort(), GEO_REEVAL_IN_CHUNK_SIZE)) {
+    let subCursor: string | null = null;
+    for (let page = 0; ; page += 1) {
+      if (page >= GEO_REEVAL_MAX_PAGES) throw subscriberLookupCeiling();
+      let query = db
+        .from('subscriptions')
+        .select('id, user_id')
+        .eq('status', 'ACTIVE')
+        .in('user_id', ids)
+        .order('id', { ascending: true })
+        .limit(GEO_REEVAL_MAX_BATCH_SIZE);
+      if (subCursor !== null) query = query.gt('id', subCursor);
+      const { data, error } = await query;
+      if (error) throw subscriberLookupFailed();
+      const rows = data ?? [];
+      for (const s of rows) active.add(s.user_id);
+      if (rows.length < GEO_REEVAL_MAX_BATCH_SIZE) break;
+      subCursor = rows[rows.length - 1]!.id;
+    }
   }
   return [...active].sort();
 }
+
+const ADDRESS_UPSERT_COLUMNS =
+  'id, user_id, tag, recipient_name, flat_floor, building_street, landmark, pincode, lat, lng, distance_km, is_serviceable, service_zone_id, is_default, is_deleted, created_at, updated_at';
 
 /** Re-evaluates every non-deleted address against active zones via keyset pagination (<= 500 rows/page). */
 export async function reevaluateAllActiveAddresses(options: { pageSize?: number } = {}): Promise<AddressReevaluationSummary> {
@@ -178,7 +219,7 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
     }
     let query = db
       .from('addresses')
-      .select('id, lat, lng, is_serviceable, service_zone_id, distance_km')
+      .select(ADDRESS_UPSERT_COLUMNS)
       .eq('is_deleted', false)
       .order('id', { ascending: true })
       .limit(pageSize);
@@ -186,29 +227,34 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
     const { data: rows, error } = await query;
     if (error) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to load addresses for re-evaluation.');
     const batch = rows ?? [];
+    const nowIso = new Date().toISOString();
+    const changedRows: TablesInsert<'addresses'>[] = [];
 
     for (const row of batch) {
       totalEvaluated += 1;
       const result = evaluatePointAgainstZones(row.lat, row.lng, activeZones);
       const currentKm = Number(row.distance_km);
-      let patch: { is_serviceable: boolean; service_zone_id: string | null; distance_km?: number } | null = null;
+      const safeKm = Number.isFinite(currentKm) && currentKm >= 0 ? currentKm : 0;
+      let next: { is_serviceable: boolean; service_zone_id: string | null; distance_km: number } | null = null;
       if (result.serviceable) {
         serviceableCount += 1;
         if (!row.is_serviceable || row.service_zone_id !== result.serviceZoneId || currentKm !== result.distanceKm) {
-          patch = { is_serviceable: true, service_zone_id: result.serviceZoneId, distance_km: result.distanceKm };
+          next = { is_serviceable: true, service_zone_id: result.serviceZoneId, distance_km: result.distanceKm };
         }
       } else {
         unserviceableCount += 1;
         if (row.is_serviceable || row.service_zone_id !== null) {
-          patch = { is_serviceable: false, service_zone_id: null }; // distance_km stays NOT NULL >= 0
+          next = { is_serviceable: false, service_zone_id: null, distance_km: safeKm }; // NOT NULL >= 0
           if (row.is_serviceable) newlyUnserviceable.push(row.id);
         }
       }
-      if (patch) {
-        const { error: updateError } = await db.from('addresses').update(patch).eq('id', row.id);
-        if (updateError) throw new HttpError(500, 'INTERNAL_ERROR', 'Unable to update address serviceability.');
-        updatedCount += 1;
-      }
+      if (next) changedRows.push({ ...row, ...next, updated_at: nowIso });
+    }
+
+    if (changedRows.length > 0) {
+      const { error: upsertError } = await db.from('addresses').upsert(changedRows, { onConflict: 'id' });
+      if (upsertError) throw new HttpError(500, 'INTERNAL_ERROR', 'Failed to persist address re-evaluation updates.');
+      updatedCount += changedRows.length;
     }
 
     if (batch.length < pageSize) break;
@@ -226,5 +272,6 @@ export async function reevaluateAllActiveAddresses(options: { pageSize?: number 
     newlyUnserviceableAddressCount: newlyUnserviceable.length,
     newlyUnserviceableActiveSubscriberCount: affectedSubscriberUserIds.length,
     affectedSubscriberUserIds,
+    skipped: false,
   };
 }
