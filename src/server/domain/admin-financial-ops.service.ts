@@ -227,24 +227,14 @@ export async function createAdminManualOrder(
 
 /* ───────────── OOS / cancel / dispute ───────────── */
 
-async function assertExpectedVersion(orderId: string, expected: number | undefined): Promise<void> {
-  if (expected === undefined) return;
-  const res = await getAdminClient().from('orders').select('version').eq('id', orderId).maybeSingle();
-  if (res.error) throw mapAdminFinancialRpcError(res.error);
-  if (!res.data) throw new HttpError(404, 'NOT_FOUND', RPC_MESSAGE.NOT_FOUND ?? 'Not found.');
-  if (res.data.version !== expected) {
-    throw new HttpError(409, 'STALE_ORDER_VERSION', RPC_MESSAGE.STALE_ORDER_VERSION ?? 'Stale order.');
-  }
-}
-
 export async function markAdminOrderOos(actorId: string, orderId: string, input: AdminOosInput, ipAddress?: string | null) {
-  await assertExpectedVersion(orderId, input.expected_version);
   const { data, error } = await getAdminClient().rpc('rpc_admin_mark_order_oos', {
     p_actor_user_id: actorId,
     p_order_id: orderId,
     p_oos_items: input.items,
     p_reason: input.reason,
     p_idempotency_key: input.idempotency_key,
+    p_expected_version: input.expected_version,
     ...(ipAddress ? { p_ip_address: ipAddress } : {}),
   });
   if (error) throw mapAdminFinancialRpcError(error);
@@ -252,13 +242,13 @@ export async function markAdminOrderOos(actorId: string, orderId: string, input:
 }
 
 export async function cancelAdminOrder(actorId: string, orderId: string, input: AdminCancelOrderInput, ipAddress?: string | null) {
-  await assertExpectedVersion(orderId, input.expected_version);
   const { data, error } = await getAdminClient().rpc('rpc_admin_cancel_order', {
     p_actor_user_id: actorId,
     p_order_id: orderId,
     p_reason: input.reason,
     p_restore_stock: input.restore_stock,
     p_idempotency_key: input.idempotency_key,
+    p_expected_version: input.expected_version,
     ...(ipAddress ? { p_ip_address: ipAddress } : {}),
   });
   if (error) throw mapAdminFinancialRpcError(error);

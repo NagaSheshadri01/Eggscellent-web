@@ -61,5 +61,5 @@
 - [x] **M4.10 — Expand Vitest Security Suite 3 with Phase 4 RBAC, Revocation, Upload Magic-Byte & CSV Gates**
   - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Stealth 404 on `/admin/orders`, `/admin/disputes`, `/admin/cod-shifts`, `/delivery`; pre-PIN / deactivated rider `401`/`403`; Force Reassign `403 ASSIGNMENT_REVOKED`; `OPERATIONS_STAFF` `403` on all `SUPER_ADMIN`-only routes (`oos`, `cancel`, `disputes`, `wallet/adjust`, `filing-summary`, `gstr1-export`, manual `PAID_OFFLINE`/₹0 fee); 1.5 MB & `.svg`-renamed-to-`.jpg` POD upload rejections; `=CMD|...` CSV formula escaping; CSRF `403` & byte caps across all Phase 4 mutating routes.
 
-- [ ] **M4.11 — Phase 4 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
+- [x] **M4.11 — Phase 4 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
   - Run mandatory Playbook D read-only audit across all Phase 4 delivery/admin APIs, PII bounds, magic-byte POD uploads, Force Reassign revocation, 4-mode OOS/cancel/disputes, multi-wave COD settlement, GST/ITR-4 exports, CSV escaping, UI RBAC, and Suite 3; remediate any P0/P1 findings and verify full suite green before Playbook G Phase 4 archival.

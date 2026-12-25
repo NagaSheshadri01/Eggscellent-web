@@ -437,7 +437,8 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_mark_order_oos(
   p_oos_items JSONB,
   p_reason TEXT,
   p_idempotency_key TEXT,
-  p_ip_address TEXT DEFAULT NULL
+  p_ip_address TEXT DEFAULT NULL,
+  p_expected_version INT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -564,6 +565,11 @@ BEGIN
       'refund_paise', COALESCE((v_existing_audit->>'refund_paise')::BIGINT, 0),
       'total_amount_paise', v_order.total_amount_paise
     );
+  END IF;
+
+  IF p_expected_version IS NOT NULL AND v_order.version <> p_expected_version THEN
+    RAISE EXCEPTION 'STALE_ORDER_VERSION: Order version mismatch; refresh and retry'
+      USING ERRCODE = 'P0001';
   END IF;
 
   -- 4. Guard pre-DELIVERED status
@@ -930,7 +936,8 @@ CREATE OR REPLACE FUNCTION public.rpc_admin_cancel_order(
   p_reason TEXT,
   p_restore_stock BOOLEAN DEFAULT false,
   p_idempotency_key TEXT DEFAULT NULL,
-  p_ip_address TEXT DEFAULT NULL
+  p_ip_address TEXT DEFAULT NULL,
+  p_expected_version INT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1013,6 +1020,11 @@ BEGIN
       'refund_paise', COALESCE((v_existing_audit->>'refund_paise')::BIGINT, 0),
       'stock_restored', COALESCE((v_existing_audit->>'stock_restored')::BOOLEAN, false)
     );
+  END IF;
+
+  IF p_expected_version IS NOT NULL AND v_order.version <> p_expected_version THEN
+    RAISE EXCEPTION 'STALE_ORDER_VERSION: Order version mismatch; refresh and retry'
+      USING ERRCODE = 'P0001';
   END IF;
 
   -- 4. Guard CONFIRMED / ASSIGNED status only
@@ -1447,6 +1459,16 @@ BEGIN
   ELSE
     IF NOT v_customer.is_active OR v_customer.anonymized_at IS NOT NULL THEN
       RAISE EXCEPTION 'FORBIDDEN: Customer account is inactive or anonymized'
+        USING ERRCODE = 'P0001';
+    END IF;
+
+    IF v_customer.role <> 'CUSTOMER'::public.user_role_enum THEN
+      RAISE EXCEPTION 'FORBIDDEN: Manual orders can only be created for customer accounts'
+        USING ERRCODE = 'P0001';
+    END IF;
+
+    IF v_customer.deletion_requested_at IS NOT NULL THEN
+      RAISE EXCEPTION 'ACCOUNT_DELETION_PENDING: Customer has a pending account deletion request'
         USING ERRCODE = 'P0001';
     END IF;
 

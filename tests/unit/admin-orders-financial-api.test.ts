@@ -89,12 +89,14 @@ const oosBody = (over: Row = {}) => ({
   items: [{ variant_id: VARIANT, oos_qty: 1 }],
   reason: 'Eggs broken',
   idempotency_key: 'idem-oos-00000001',
+  expected_version: 1,
   ...over,
 });
 const cancelBody = (over: Row = {}) => ({
   reason: 'Customer asked',
   restore_stock: true,
   idempotency_key: 'idem-cancel-000001',
+  expected_version: 1,
   ...over,
 });
 
@@ -244,6 +246,15 @@ describe('POST /api/admin/orders/[id]/oos', () => {
     expect(rpcCalls[0]?.fn).toBe('rpc_admin_mark_order_oos');
     expect(rpcCalls[0]?.args).toMatchObject({ p_actor_user_id: ADMIN, p_order_id: ORDER, p_reason: 'Eggs broken' });
     expect(rpcCalls[0]?.args).not.toHaveProperty('p_ip_address');
+    expect(rpcCalls[0]?.args).toMatchObject({ p_expected_version: 1 });
+  });
+
+  it('missing expected_version -> 400 VALIDATION_ERROR with zero RPC calls', async () => {
+    const { expected_version: _omit, ...noVersion } = oosBody();
+    const res = await oosPOST(post(url, noVersion), ctx(ORDER));
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+    expect(rpcCalls).toHaveLength(0);
   });
 
   it('OPERATIONS_STAFF gets 403 with zero RPC calls', async () => {
@@ -252,14 +263,17 @@ describe('POST /api/admin/orders/[id]/oos', () => {
     expect(rpcCalls).toHaveLength(0);
   });
 
-  it('stale expected_version -> 409; matching version proceeds; missing order -> 404', async () => {
+  it('forwards expected_version; RPC STALE_ORDER_VERSION -> 409; NOT_FOUND -> 404', async () => {
+    rpcResult = { data: null, error: { message: 'STALE_ORDER_VERSION: Order version mismatch; refresh and retry' } };
     const stale = await oosPOST(post(url, oosBody({ expected_version: 2 })), ctx(ORDER));
     expect(stale.status).toBe(409);
     expect((await json(stale)).error.code).toBe('STALE_ORDER_VERSION');
-    expect(rpcCalls).toHaveLength(0);
+    expect(rpcCalls[0]?.args).toMatchObject({ p_expected_version: 2 });
+    rpcResult = { data: { ok: true }, error: null };
     expect((await oosPOST(post(url, oosBody({ expected_version: 3 })), ctx(ORDER))).status).toBe(200);
-    const other = '55555555-5555-4555-8555-555555555555';
-    expect((await oosPOST(post(url, oosBody({ expected_version: 1 })), ctx(other))).status).toBe(404);
+    expect(rpcCalls[1]?.args).toMatchObject({ p_expected_version: 3 });
+    rpcResult = { data: null, error: { message: 'NOT_FOUND: Order not found' } };
+    expect((await oosPOST(post(url, oosBody()), ctx(ORDER))).status).toBe(404);
   });
 
   it('maps ALREADY_DELIVERED, invalid UUID, and hides SQL text', async () => {
@@ -286,6 +300,15 @@ describe('POST /api/admin/orders/[id]/cancel', () => {
     }
     expect(rpcCalls.map((c) => c.args.p_restore_stock)).toEqual([true, false]);
     expect(rpcCalls[0]?.fn).toBe('rpc_admin_cancel_order');
+    expect(rpcCalls[0]?.args).toMatchObject({ p_expected_version: 1 });
+  });
+
+  it('missing expected_version -> 400 VALIDATION_ERROR with zero RPC calls', async () => {
+    const { expected_version: _omit, ...noVersion } = cancelBody();
+    const res = await cancelPOST(post(url, noVersion), ctx(ORDER));
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe('VALIDATION_ERROR');
+    expect(rpcCalls).toHaveLength(0);
   });
 
   it('OPERATIONS_STAFF gets 403 with zero RPC calls', async () => {
@@ -304,13 +327,15 @@ describe('POST /api/admin/orders/[id]/cancel', () => {
   });
 
   it('stale version -> 409, CSRF -> 403, bad UUID -> 400', async () => {
+    rpcResult = { data: null, error: { message: 'STALE_ORDER_VERSION: Order version mismatch; refresh and retry' } };
     const stale = await cancelPOST(post(url, cancelBody({ expected_version: 9 })), ctx(ORDER));
     expect(stale.status).toBe(409);
     expect((await json(stale)).error.code).toBe('STALE_ORDER_VERSION');
+    expect(rpcCalls[0]?.args).toMatchObject({ p_expected_version: 9 });
     const csrf = await cancelPOST(post(url, cancelBody(), { origin: 'https://evil.test' }), ctx(ORDER));
     expect(csrf.status).toBe(403);
     expect((await json(csrf)).error.code).toBe('ORIGIN_MISMATCH');
     expect((await cancelPOST(post(url, cancelBody()), ctx('nope'))).status).toBe(400);
-    expect(rpcCalls).toHaveLength(0);
+    expect(rpcCalls).toHaveLength(1);
   });
 });

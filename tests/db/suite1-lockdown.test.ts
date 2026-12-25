@@ -141,11 +141,15 @@ describe("2. Privilege metadata gate", () => {
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'public' AND p.proname LIKE 'rpc\\_%'`);
     expect(res.rows).toHaveLength(EXPECTED_RPCS);
+    // No overloaded duplicates: every proname is unique.
+    expect(new Set(res.rows.map((r) => r.proname)).size).toBe(EXPECTED_RPCS);
     for (const row of res.rows) {
       expect(row.prosecdef, `${row.proname} prosecdef`).toBe(false);
+      const searchPath = (row.proconfig ?? []).filter((c) => c.startsWith("search_path="));
+      expect(searchPath, `${row.proname} search_path`).toHaveLength(1);
       expect(
-        (row.proconfig ?? []).some((c) => c.startsWith("search_path=")),
-        `${row.proname} search_path`,
+        searchPath.every((entry) => entry === 'search_path=""' || entry === "search_path="),
+        `${row.proname} search_path must be empty`,
       ).toBe(true);
       expect(row.public_ok, `${row.proname} PUBLIC`).toBe(false);
       expect(row.anon_ok, `${row.proname} anon`).toBe(false);
@@ -288,6 +292,24 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
     });
     expect(subProbe.error?.code).toBe("P0001");
     expect(subProbe.error?.message).toMatch(/^FORBIDDEN/);
+
+    // Phase 4 reporting RPCs execute live as service_role.
+    const slotProbe = await pool.query<{ id: string }>(
+      `SELECT id FROM public.delivery_slots ORDER BY id LIMIT 1`,
+    );
+    const packing = await svc.rpc("rpc_admin_packing_summary", {
+      p_delivery_date: "2999-01-01",
+      p_slot_id: slotProbe.rows[0]?.id,
+    });
+    expect(packing.error).toBeNull();
+    expect(packing.data).toMatchObject({ total_packs: 0, items: [] });
+    const filingProbe = await svc.rpc("rpc_admin_filing_summary", {
+      p_from_date: "2999-01-01",
+      p_to_date: "2999-01-31",
+      p_mode: "GST",
+    });
+    expect(filingProbe.error).toBeNull();
+    expect(filingProbe.data).toMatchObject({ place_of_supply: "36-Telangana", mode: "GST" });
 
     const variant = await pool.query<{ id: string }>(
       `SELECT id FROM public.product_variants WHERE NOT is_archived ORDER BY id LIMIT 1`,

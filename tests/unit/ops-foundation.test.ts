@@ -84,8 +84,9 @@ describe('ops schemas', () => {
   });
 
   it('adminOosSchema', () => {
-    const ok = { items: [{ variant_id: U1, oos_qty: 1 }], reason: 'Broken', idempotency_key: KEY };
+    const ok = { items: [{ variant_id: U1, oos_qty: 1 }], reason: 'Broken', idempotency_key: KEY, expected_version: 1 };
     expect(adminOosSchema.safeParse(ok).success).toBe(true);
+    expect(adminOosSchema.safeParse({ ...ok, expected_version: undefined }).success).toBe(false);
     expect(adminOosSchema.safeParse({ ...ok, items: [{ variant_id: U1, oos_qty: 0 }] }).success).toBe(false);
     expect(adminOosSchema.safeParse({ ...ok, reason: 'ab' }).success).toBe(false);
   });

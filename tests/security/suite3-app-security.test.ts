@@ -1343,11 +1343,11 @@ const P4_ROUTES: P4Route[] = [
   {
     name: 'POST /api/admin/orders/[id]/oos', method: 'POST', path: `/api/admin/orders/${ORD}/oos`, handler: p4OosPOST,
     allowed: SUPER, schema: adminOosSchema,
-    body: { items: [{ variant_id: ORD2, oos_qty: 1 }], reason: 'Out of stock at hub', idempotency_key: IDEM },
+    body: { items: [{ variant_id: ORD2, oos_qty: 1 }], reason: 'Out of stock at hub', idempotency_key: IDEM, expected_version: 1 },
   },
   {
     name: 'POST /api/admin/orders/[id]/cancel', method: 'POST', path: `/api/admin/orders/${ORD}/cancel`, handler: p4CancelPOST,
-    allowed: SUPER, schema: adminCancelOrderSchema, body: { reason: 'Customer asked', restore_stock: true, idempotency_key: IDEM },
+    allowed: SUPER, schema: adminCancelOrderSchema, body: { reason: 'Customer asked', restore_stock: true, idempotency_key: IDEM, expected_version: 1 },
   },
   { name: 'GET /api/admin/disputes', method: 'GET', path: '/api/admin/disputes', handler: p4DisputesGET, allowed: SUPER },
   {

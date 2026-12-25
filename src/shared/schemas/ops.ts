@@ -217,13 +217,13 @@ export const adminOosSchema = z.strictObject({
     .refine((items) => new Set(items.map((i) => i.variant_id)).size === items.length, "Duplicate variant_id"),
   reason: reasonSchema,
   idempotency_key: idempotencyKeySchema,
-  expected_version: versionSchema.optional(),
+  expected_version: versionSchema,
 });
 
 export const adminCancelOrderSchema = z.strictObject({
   reason: reasonSchema,
   restore_stock: z.boolean(),
-  expected_version: versionSchema.optional(),
+  expected_version: versionSchema,
   idempotency_key: idempotencyKeySchema,
 });
 

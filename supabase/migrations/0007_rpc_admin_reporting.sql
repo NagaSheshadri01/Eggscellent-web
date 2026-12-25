@@ -273,8 +273,26 @@ BEGIN
     AND oi.hsn_code_snapshot = '0407'
     AND (oi.quantity - oi.oos_refunded_qty) > 0;
 
+  -- CGST Composite Supply: pure-0407 orders take the whole exempt_total_paise (incl. bundled delivery fee); mixed-HSN orders take only their 0407 line totals.
   SELECT
-    COALESCE(SUM(o.total_amount_paise), 0)::BIGINT
+    COALESCE(SUM(
+      CASE
+        WHEN NOT EXISTS (
+          SELECT 1
+          FROM public.order_items oi_other
+          WHERE oi_other.order_id = o.id
+            AND oi_other.hsn_code_snapshot <> '0407'
+            AND (oi_other.quantity - oi_other.oos_refunded_qty) > 0
+        ) THEN o.exempt_total_paise
+        ELSE (
+          SELECT COALESCE(SUM(oi_0407.line_total_paise), 0)
+          FROM public.order_items oi_0407
+          WHERE oi_0407.order_id = o.id
+            AND oi_0407.hsn_code_snapshot = '0407'
+            AND (oi_0407.quantity - oi_0407.oos_refunded_qty) > 0
+        )
+      END
+    ), 0)::BIGINT
   INTO v_hsn_0407_value_paise
   FROM public.orders o
   WHERE o.status = 'DELIVERED'

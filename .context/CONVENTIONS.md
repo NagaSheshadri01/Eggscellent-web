@@ -96,7 +96,7 @@ eggscellent-web/
 ## 4. Database & SQL Invariants (PostgreSQL 15+ / Supabase)
 
 - **30 Physical Tables in `public`:** Integer `BIGINT` paise for all money (`CHECK (>= 0)`, `CHECK (> 0)` on prices, top-ups, and ledger `amount_paise`); sum checks on `orders` (`total_amount_paise = subtotal_paise + delivery_fee_paise` AND `total_amount_paise = exempt_total_paise + taxable_total_paise + cgst_total_paise + sgst_total_paise`).
-- **27 `public.rpc_*` Functions:** Strictly `SECURITY INVOKER` + `SET search_path = ''`, executed exclusively via `service_role`. Never use `SECURITY DEFINER` or `private_rpc`.
+- **29 `public.rpc_*` Functions:** Strictly `SECURITY INVOKER` + `SET search_path = ''`, executed exclusively via `service_role`. Never use `SECURITY DEFINER` or `private_rpc`.
 - **Repeatable `lockdown.sql`:** `ENABLE ROW LEVEL SECURITY` on 100% of `public` tables with zero policies for `anon`/`authenticated`; `REVOKE ALL` on tables/sequences/functions from `PUBLIC, anon, authenticated`; global `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;` (no `IN SCHEMA public`); explicit `GRANT ALL ... TO service_role` + matching default privileges; `ALTER ROLE service_role SET statement_timeout = '15s';`.
 - **Explicit Schema Exclusions:**
   1. No `address_id` column on `subscriptions` or `subscription_ledger_overrides` (Single Canonical Subscription Address lives on `users.subscription_address_id`).
