@@ -4,6 +4,15 @@ import { requireRole } from '@/server/auth/guards';
 
 export const dynamic = 'force-dynamic';
 
+const SUPER_ADMIN_LINKS = [
+  { href: '/admin/disputes', label: 'Disputes' },
+  { href: '/admin/settings', label: 'Settings' },
+  { href: '/admin/staff', label: 'Staff & COD' },
+  { href: '/admin/deletions', label: 'Deletions' },
+  { href: '/admin/campaigns', label: 'Campaigns' },
+  { href: '/admin/automation', label: 'Automation' },
+] as const;
+
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   const session = await requireRole(['OPERATIONS_STAFF', 'SUPER_ADMIN']);
   const isSuperAdmin = session.role === 'SUPER_ADMIN';
@@ -22,11 +31,16 @@ export default async function AdminLayout({ children }: { children: ReactNode })
               <Link href="/admin/cod-shifts" className={linkClass}>
                 Shift COD
               </Link>
-              {isSuperAdmin ? (
-                <Link href="/admin/disputes" className={linkClass}>
-                  Disputes
-                </Link>
-              ) : null}
+              <Link href="/admin/catalog" className={linkClass}>
+                Catalog
+              </Link>
+              {isSuperAdmin
+                ? SUPER_ADMIN_LINKS.map((l) => (
+                    <Link key={l.href} href={l.href} className={linkClass}>
+                      {l.label}
+                    </Link>
+                  ))
+                : null}
             </nav>
           </div>
           <div className="flex items-center gap-3 text-sm">
