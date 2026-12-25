@@ -9,8 +9,12 @@ import {
 } from "./helpers";
 
 const EXPECTED_TABLES = 30;
-const EXPECTED_RPCS = 29;
-const ATOMIC_REMEDIATION_RPCS = ["rpc_initiate_wallet_topup", "rpc_create_subscription"] as const;
+const EXPECTED_RPCS = 30;
+const ATOMIC_REMEDIATION_RPCS = [
+  "rpc_initiate_wallet_topup",
+  "rpc_create_subscription",
+  "rpc_admin_update_staff",
+] as const;
 const CLIENT_ROLES: TestRole[] = ["anon", "authenticated"];
 const TABLE_PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
 
@@ -121,7 +125,7 @@ describe("2. Privilege metadata gate", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("has 29 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
+  it("has 30 rpc_* functions, all SECURITY INVOKER with empty search_path and no client EXECUTE", async () => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     const res = await pool.query<{
@@ -156,6 +160,35 @@ describe("2. Privilege metadata gate", () => {
       expect(row.auth_ok, `${row.proname} authenticated`).toBe(false);
     }
   });
+
+  it("rpc_admin_update_staff (RPC #30) is SECURITY INVOKER, empty search_path, service_role-only EXECUTE", async () => {
+    const res = await pool.query<{
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      public_ok: boolean;
+      anon_ok: boolean;
+      auth_ok: boolean;
+      service_ok: boolean;
+    }>(`
+      SELECT p.prosecdef, p.proconfig,
+             EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                      WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_ok,
+             has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_ok,
+             has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_ok,
+             has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_ok
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'rpc_admin_update_staff'`);
+    expect(res.rows).toHaveLength(1);
+    const row = res.rows[0];
+    expect(row?.prosecdef).toBe(false);
+    const searchPath = (row?.proconfig ?? []).filter((c) => c.startsWith("search_path="));
+    expect(searchPath).toHaveLength(1);
+    expect(['search_path=""', "search_path="]).toContain(searchPath[0]);
+    expect(row?.public_ok).toBe(false);
+    expect(row?.anon_ok).toBe(false);
+    expect(row?.auth_ok).toBe(false);
+    expect(row?.service_ok).toBe(true);
+  });
 });
 
 describe("3. Live penetration tests", () => {
@@ -188,7 +221,7 @@ describe("3. Live penetration tests", () => {
     );
   });
 
-  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 29 rpc_* functions", async (role) => {
+  it.each(CLIENT_ROLES)("%s gets 42501 invoking all 30 rpc_* functions", async (role) => {
     expect(rpcs).toHaveLength(EXPECTED_RPCS);
     expect(rpcs.map((r) => r.name)).toEqual(expect.arrayContaining([...ATOMIC_REMEDIATION_RPCS]));
     for (const fn of rpcs) {
@@ -292,6 +325,16 @@ describe("4. service_role grants, timeout & live SECURITY INVOKER execution", ()
     });
     expect(subProbe.error?.code).toBe("P0001");
     expect(subProbe.error?.message).toMatch(/^FORBIDDEN/);
+
+    // RPC #30 executes as service_role and reaches its active-SUPER_ADMIN guard.
+    const staffProbe = await svc.rpc("rpc_admin_update_staff", {
+      p_actor_user_id: "00000000-0000-4000-8000-000000000000",
+      p_target_user_id: "00000000-0000-4000-8000-000000000000",
+      p_full_name: "Suite1 Probe",
+    });
+    expect(staffProbe.error?.code).toBe("P0001");
+    expect(staffProbe.error?.message).toMatch(/^FORBIDDEN/);
+    expect(staffProbe.data).toBeNull();
 
     // Phase 4 reporting RPCs execute live as service_role.
     const slotProbe = await pool.query<{ id: string }>(

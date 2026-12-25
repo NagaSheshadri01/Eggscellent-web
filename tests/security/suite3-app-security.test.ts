@@ -23,6 +23,10 @@ const h = vi.hoisted(() => ({
   uploadOpts: [] as unknown[],
   usersList: null as Record<string, unknown>[] | null,
   rpcError: null as string | null,
+  /** Per-RPC args capture and optional emulation (e.g. rpc_admin_update_staff). */
+  rpcArgs: [] as { name: string; args: unknown }[],
+  rpcImpl: {} as Record<string, (args: Record<string, unknown>) => { data: unknown; error: { message: string } | null }>,
+  insertError: null as { message: string } | null,
   cf: { mode: 'ctx' as 'ctx' | 'throw', env: {} as Record<string, string | undefined> },
   notFoundSentinel: new Error('NEXT_NOT_FOUND_SENTINEL'),
 }));
@@ -158,6 +162,9 @@ vi.mock('@/server/supabase/adminClient', () => {
       onfulfilled?: ((v: FakeResult) => A | PromiseLike<A>) | null,
       onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
     ): PromiseLike<A | B> {
+      if (this.op === 'insert' && h.insertError) {
+        return Promise.resolve({ data: null, error: h.insertError, count: 0 }).then(onfulfilled, onrejected);
+      }
       let result: FakeResult = this.seeded() ? this.run() : { data: null, error: null, count: 0 };
       if (this.table === 'users' && h.usersList !== null && this.op === 'select') {
         const matched = h.usersList.filter((r) => this.filters.every((f) => f(r)));
@@ -169,8 +176,11 @@ vi.mock('@/server/supabase/adminClient', () => {
   return {
     getAdminClient: () => ({
       from: (table: string) => new FakeQuery(table),
-      rpc: (name: string) => {
+      rpc: (name: string, args?: Record<string, unknown>) => {
         h.rpcCalls.push(name);
+        h.rpcArgs.push({ name, args });
+        const impl = h.rpcImpl[name];
+        if (impl && !h.rpcError) return Promise.resolve(impl(args ?? {}));
         return Promise.resolve({ data: null, error: h.rpcError ? { message: h.rpcError } : null });
       },
       storage: {
@@ -396,6 +406,9 @@ beforeEach(() => {
   h.tables = {};
   h.rpcCalls.length = 0;
   h.rpcError = null;
+  h.rpcArgs.length = 0;
+  h.rpcImpl = {};
+  h.insertError = null;
   h.reads.length = 0;
   h.uploads.length = 0;
   h.uploadOpts.length = 0;
@@ -2660,6 +2673,21 @@ describe('Phase 5 — staff PIN isolation, audited reveal, 0-second revocation &
       const serialized = JSON.stringify(audits[0]?.row);
       expect(serialized).not.toContain(P5_PIN);
       expect(serialized).not.toContain(ciphertext);
+      expect(audits[0]?.row).toMatchObject({ actor_user_id: P5_ADMIN_ID, actor_role: 'SUPER_ADMIN', target_type: 'user' });
+    });
+
+    it('fails closed: audit insert error -> 500 AUDIT_LOG_FAILED with zero plaintext PIN in the response', async () => {
+      const ciphertext = await encryptPin(P5_PIN, P5_ADMIN_ID);
+      h.db.user = userRow({ id: P5_ADMIN_ID, role: 'SUPER_ADMIN', pin_encrypted: ciphertext });
+      h.insertError = { message: 'insert into public.security_audit_logs failed' };
+      const res = await p5Call(reveal);
+      expect(res.status).toBe(500);
+      expect(res.headers.get('cache-control')).toBe(NO_STORE);
+      const raw = await res.text();
+      expect((JSON.parse(raw) as { error: { code: string } }).error.code).toBe('AUDIT_LOG_FAILED');
+      expect(raw).not.toContain(P5_PIN);
+      expect(raw).not.toContain(ciphertext);
+      expect(raw).not.toContain('security_audit_logs');
     });
 
     it.each(['OPERATIONS_STAFF', 'CUSTOMER', 'DELIVERY_PARTNER'] as const)('%s never receives a PIN and nothing is audited', async (role) => {
@@ -2671,26 +2699,55 @@ describe('Phase 5 — staff PIN isolation, audited reveal, 0-second revocation &
     });
   });
 
-  describe('PATCH /api/admin/staff/[id]', () => {
+  describe('PATCH /api/admin/staff/[id] (atomic rpc_admin_update_staff)', () => {
     const patch = p5Route('PATCH /api/admin/staff/[id]');
     const patchFor = (id: string, body: unknown): Promise<Response> =>
       patch.handler(p5BuildRequest(patch, p5Json(body)), { params: Promise.resolve({ id, job_key: P5_JOB }) });
+    let otherActiveAdmins = 1;
+    const staffArgs = (): Row[] => h.rpcArgs.filter((c) => c.name === 'rpc_admin_update_staff').map((c) => c.args as Row);
+
+    beforeEach(() => {
+      otherActiveAdmins = 1;
+      // Emulates 0008: guards + atomic revoke inside the RPC; deliberately echoes PIN material to prove the DTO strips it.
+      h.rpcImpl.rpc_admin_update_staff = (a) => {
+        const target = staffRow(String(a.p_target_user_id), 'SUPER_ADMIN');
+        const newRole = (a.p_role as string | undefined) ?? target.role;
+        const newActive = (a.p_is_active as boolean | undefined) ?? true;
+        const loses = newActive === false || newRole !== 'SUPER_ADMIN';
+        if (a.p_actor_user_id === a.p_target_user_id && loses) {
+          return { data: null, error: { message: 'SELF_LOCKOUT_FORBIDDEN: blocked for public.users row' } };
+        }
+        if (loses && otherActiveAdmins === 0) {
+          return { data: null, error: { message: 'SOLE_SUPER_ADMIN_REQUIRED: 0 other rows in public.users' } };
+        }
+        const revoke = a.p_pin_encrypted !== undefined || newRole !== target.role || newActive === false;
+        const staff = { ...target, role: newRole, is_active: newActive, ...(a.p_full_name ? { full_name: a.p_full_name } : {}) };
+        return { data: { staff, sessions_revoked: revoke, revoked_sessions_count: 1, revoked_challenges_count: 1 }, error: null };
+      };
+    });
 
     it.each([
       ['self-deactivation', { is_active: false }],
       ['self-demotion to OPERATIONS_STAFF', { role: 'OPERATIONS_STAFF' }],
       ['self-demotion to DELIVERY_PARTNER', { role: 'DELIVERY_PARTNER' }],
-    ])('%s -> 409 SELF_LOCKOUT_FORBIDDEN with zero writes', async (_label, body) => {
-      await expectError(await patchFor(P5_ADMIN_ID, body), 409, 'SELF_LOCKOUT_FORBIDDEN');
+    ])('%s -> 409 SELF_LOCKOUT_FORBIDDEN with zero app-side writes and zero SQL leak', async (_label, body) => {
+      const res = await patchFor(P5_ADMIN_ID, body);
+      const raw = await res.clone().text();
+      await expectError(res, 409, 'SELF_LOCKOUT_FORBIDDEN');
+      expect(raw).not.toContain('public.users');
       expect(h.writes).toEqual([]);
+      expect(h.rpcCalls).toEqual(['rpc_admin_update_staff']);
     });
 
     it.each([
       ['deactivating', { is_active: false }],
       ['demoting', { role: 'OPERATIONS_STAFF' }],
-    ])('%s the last active SUPER_ADMIN -> 409 SOLE_SUPER_ADMIN_REQUIRED with zero writes', async (_label, body) => {
-      h.usersList = [];
-      await expectError(await patchFor(P5_OTHER_ID, body), 409, 'SOLE_SUPER_ADMIN_REQUIRED');
+    ])('%s the last active SUPER_ADMIN -> 409 SOLE_SUPER_ADMIN_REQUIRED with zero app-side writes', async (_label, body) => {
+      otherActiveAdmins = 0;
+      const res = await patchFor(P5_OTHER_ID, body);
+      const raw = await res.clone().text();
+      await expectError(res, 409, 'SOLE_SUPER_ADMIN_REQUIRED');
+      expect(raw).not.toContain('public.users');
       expect(h.writes).toEqual([]);
     });
 
@@ -2698,24 +2755,33 @@ describe('Phase 5 — staff PIN isolation, audited reveal, 0-second revocation &
       ['a PIN edit', { pin: '654321' }],
       ['a role change', { role: 'OPERATIONS_STAFF' }],
       ['is_active: false', { is_active: false }],
-    ])('%s revokes user_sessions and unconsumed pin_gate_challenges in the same request', async (_label, body) => {
-      h.usersList = [{ id: ORD2, role: 'SUPER_ADMIN', is_active: true, anonymized_at: null }];
+    ])('%s revokes sessions + challenges atomically inside one RPC call (no app-side multi-step writes)', async (_label, body) => {
       const res = await patchFor(P5_OTHER_ID, body);
       expect(res.status).toBe(200);
-      const sessions = h.writes.filter((w) => w.table === 'user_sessions' && w.op === 'update');
-      const challenges = h.writes.filter((w) => w.table === 'pin_gate_challenges' && w.op === 'update');
-      expect(sessions).toHaveLength(1);
-      expect(typeof (sessions[0]?.row as Row).revoked_at).toBe('string');
-      expect(challenges).toHaveLength(1);
-      expect(typeof (challenges[0]?.row as Row).consumed_at).toBe('string');
-      expect(((await res.json()) as { sessions_revoked: number }).sessions_revoked).toBe(1);
-      expect(JSON.stringify(h.writes)).not.toContain('654321');
+      const raw = await res.text();
+      const json = JSON.parse(raw) as { sessions_revoked: number; staff: Row };
+      expect(json.sessions_revoked).toBe(1);
+      expect(json.staff).not.toHaveProperty('pin_encrypted');
+      expect(json.staff).not.toHaveProperty('pin');
+      expect(raw).not.toContain('v1:');
+      expect(h.rpcCalls).toEqual(['rpc_admin_update_staff']);
+      expect(h.writes).toEqual([]);
+      const args = staffArgs();
+      expect(args).toHaveLength(1);
+      expect(args[0]).toMatchObject({ p_actor_user_id: P5_ADMIN_ID, p_target_user_id: P5_OTHER_ID });
+      for (const key of ['p_full_name', 'p_role', 'p_pin_encrypted', 'p_is_active', 'p_ip_address']) {
+        const expected = ('pin' in body && key === 'p_pin_encrypted') || ('role' in body && key === 'p_role') || ('is_active' in body && key === 'p_is_active');
+        expect(key in (args[0] ?? {}), key).toBe(expected);
+      }
+      if ('pin' in body) expect(String(args[0]?.p_pin_encrypted)).toMatch(/^v1:/);
+      expect(JSON.stringify(h.rpcArgs)).not.toContain('654321');
     });
 
     it('a non-credential edit (full_name) does not revoke sessions', async () => {
       const res = await patchFor(P5_OTHER_ID, { full_name: 'Renamed' });
       expect(res.status).toBe(200);
-      expect(h.writes.some((w) => w.table === 'user_sessions' || w.table === 'pin_gate_challenges')).toBe(false);
+      expect(((await res.json()) as { sessions_revoked: number }).sessions_revoked).toBe(0);
+      expect(staffArgs()[0]).toEqual({ p_actor_user_id: P5_ADMIN_ID, p_target_user_id: P5_OTHER_ID, p_full_name: 'Renamed' });
     });
   });
 

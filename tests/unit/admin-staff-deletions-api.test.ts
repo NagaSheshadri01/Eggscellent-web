@@ -111,6 +111,47 @@ const req = (method: string, url: string, body?: unknown, headers: Record<string
   });
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const auditActions = () => writeAuditLog.mock.calls.map((c) => (c[0] as Row).action);
+const staffRpcCalls = () => rpc.mock.calls.filter((c) => c[0] === 'rpc_admin_update_staff').map((c) => c[1] as Row);
+
+/** Faithful in-memory emulation of public.rpc_admin_update_staff (0008). */
+function emulateUpdateStaff(a: Row) {
+  const fail = (message: string) => ({ data: null, error: { code: 'P0001', message } });
+  const users = store.users ?? [];
+  const actorRow = users.find((u) => u.id === a.p_actor_user_id);
+  if (!actorRow || actorRow.role !== 'SUPER_ADMIN' || !actorRow.is_active || actorRow.anonymized_at) {
+    return fail('FORBIDDEN: Only an active SUPER_ADMIN can update staff accounts.');
+  }
+  const t = users.find((u) => u.id === a.p_target_user_id && (u.anonymized_at ?? null) === null);
+  if (!t) return fail('NOT_FOUND: Staff account not found.');
+  if (t.role === 'CUSTOMER') return fail('VALIDATION_ERROR: Use the customer COD block control in public.users.');
+  const newRole = a.p_role ?? t.role;
+  const newActive = a.p_is_active ?? t.is_active;
+  const loses = newActive === false || newRole !== 'SUPER_ADMIN';
+  if (a.p_actor_user_id === a.p_target_user_id && loses) {
+    return fail('SELF_LOCKOUT_FORBIDDEN: You cannot deactivate or demote your own Super Admin account.');
+  }
+  if (t.role === 'SUPER_ADMIN' && t.is_active && loses) {
+    const others = users.filter((u) => u.id !== t.id && u.role === 'SUPER_ADMIN' && u.is_active && !u.anonymized_at);
+    if (others.length === 0) return fail('SOLE_SUPER_ADMIN_REQUIRED: Cannot deactivate or demote the last active Super Admin.');
+  }
+  const revoke = a.p_pin_encrypted !== undefined || newRole !== t.role || newActive === false;
+  Object.assign(t, {
+    role: newRole,
+    is_active: newActive,
+    ...(a.p_full_name !== undefined ? { full_name: a.p_full_name } : {}),
+    ...(a.p_pin_encrypted !== undefined
+      ? { pin_encrypted: a.p_pin_encrypted, pin_failed_attempts: 0, pin_locked_until: null }
+      : {}),
+  });
+  const now = new Date().toISOString();
+  if (revoke) {
+    for (const s of store.user_sessions ?? []) if (s.user_id === t.id && s.revoked_at === null) s.revoked_at = now;
+    for (const c of store.pin_gate_challenges ?? []) if (c.user_id === t.id && c.consumed_at === null) c.consumed_at = now;
+  }
+  (store.security_audit_logs ??= []).push({ action: 'STAFF_ACCOUNT_UPDATED', actor_user_id: a.p_actor_user_id, target_id: t.id });
+  const { pin_encrypted: _omit, ...staff } = t;
+  return { data: { staff, sessions_revoked: revoke, revoked_sessions_count: 0, revoked_challenges_count: 0 }, error: null };
+}
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -138,7 +179,9 @@ beforeEach(async () => {
   store.pin_gate_challenges = [{ user_id: RIDER, consumed_at: null }];
   store.wallets = [];
   checkBlockers.mockResolvedValue({ can_request: true, blockers: [] });
-  rpc.mockResolvedValue({ data: { ok: true }, error: null });
+  rpc.mockImplementation(async (name: string, args: Row) =>
+    name === 'rpc_admin_update_staff' ? emulateUpdateStaff(args) : { data: { ok: true }, error: null },
+  );
 });
 
 describe('GET/POST /api/admin/staff', () => {
@@ -218,7 +261,32 @@ describe('PATCH /api/admin/staff/[id]', () => {
     expect(row.pin_locked_until).toBeNull();
     expect(store.user_sessions!.find((s) => s.user_id === RIDER)!.revoked_at).not.toBeNull();
     expect(store.pin_gate_challenges![0]!.consumed_at).not.toBeNull();
-    expect(JSON.stringify(writeAuditLog.mock.calls)).not.toContain('222222');
+    const args = staffRpcCalls();
+    expect(args).toHaveLength(1);
+    expect(Object.keys(args[0]!).sort()).toEqual(['p_actor_user_id', 'p_pin_encrypted', 'p_target_user_id']);
+    expect(args[0]).toMatchObject({ p_actor_user_id: ADMIN, p_target_user_id: RIDER });
+    expect(String(args[0]!.p_pin_encrypted).startsWith('v1:')).toBe(true);
+    expect(JSON.stringify(rpc.mock.calls)).not.toContain('222222');
+    expect(JSON.stringify(body)).not.toContain('222222');
+    // The RPC writes STAFF_ACCOUNT_UPDATED atomically; the service must not duplicate it.
+    expect(auditActions()).not.toContain('STAFF_ACCOUNT_UPDATED');
+  });
+
+  it('omits undefined optional params and forwards the client IP', async () => {
+    await staffPATCH(req('PATCH', `/api/admin/staff/${RIDER}`, { full_name: 'Renamed' }, { 'x-forwarded-for': '1.2.3.4' }), ctx(RIDER));
+    expect(staffRpcCalls()[0]).toEqual({
+      p_actor_user_id: ADMIN,
+      p_target_user_id: RIDER,
+      p_full_name: 'Renamed',
+      p_ip_address: '1.2.3.4',
+    });
+    await staffPATCH(req('PATCH', `/api/admin/staff/${RIDER}`, { role: 'OPERATIONS_STAFF', is_active: true }), ctx(RIDER));
+    expect(staffRpcCalls()[1]).toEqual({
+      p_actor_user_id: ADMIN,
+      p_target_user_id: RIDER,
+      p_role: 'OPERATIONS_STAFF',
+      p_is_active: true,
+    });
   });
 
   it('role change and deactivation revoke sessions', async () => {
@@ -244,16 +312,35 @@ describe('PATCH /api/admin/staff/[id]', () => {
     }
   });
 
-  it('blocks removing the last active SUPER_ADMIN, allows when another exists', async () => {
+  it('allows removing a SUPER_ADMIN when another active one exists', async () => {
     store.users!.push({ id: ADMIN2, phone: '+919000000009', full_name: 'Two', role: 'SUPER_ADMIN', is_active: true, anonymized_at: null, pin_encrypted: null, pin_locked_until: null, created_at: '9' });
-    // Only ADMIN2 active besides... deactivate ADMIN2 while ADMIN is active -> allowed.
-    expect((await staffPATCH(req('PATCH', `/api/admin/staff/${ADMIN2}`, { is_active: false }), ctx(ADMIN2))).status).toBe(200);
-    // ADMIN2 now inactive; demoting ADMIN2 is irrelevant. Make ADMIN2 sole active via actor swap.
-    store.users!.find((u) => u.id === ADMIN2)!.is_active = true;
-    store.users!.find((u) => u.id === ADMIN)!.is_active = false;
-    const res = await staffPATCH(req('PATCH', `/api/admin/staff/${ADMIN2}`, { role: 'DELIVERY_PARTNER' }), ctx(ADMIN2));
-    expect(res.status).toBe(409);
-    expect((await json(res)).error.code).toBe('SOLE_SUPER_ADMIN_REQUIRED');
+    const res = await staffPATCH(req('PATCH', `/api/admin/staff/${ADMIN2}`, { is_active: false }), ctx(ADMIN2));
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body.sessions_revoked).toBe(1);
+    expect(body.staff.is_active).toBe(false);
+  });
+
+  it.each([
+    ['SOLE_SUPER_ADMIN_REQUIRED: Cannot demote; 0 rows in public.users', 409, 'SOLE_SUPER_ADMIN_REQUIRED'],
+    ['SELF_LOCKOUT_FORBIDDEN: blocked in public.users', 409, 'SELF_LOCKOUT_FORBIDDEN'],
+    ['FORBIDDEN: actor not active in public.users', 403, 'FORBIDDEN'],
+    ['VALIDATION_ERROR: bad payload in public.users', 400, 'VALIDATION_ERROR'],
+    ['NOT_FOUND: no row in public.users', 404, 'NOT_FOUND'],
+    ['deadlock detected on relation public.users', 500, 'INTERNAL_ERROR'],
+  ])('maps RPC error "%s" to %i %s with zero SQL leak', async (message, status, code) => {
+    rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message } });
+    const res = await staffPATCH(req('PATCH', `/api/admin/staff/${RIDER}`, { role: 'OPERATIONS_STAFF' }), ctx(RIDER));
+    expect(res.status).toBe(status);
+    const body = await json(res);
+    expect(body.error.code).toBe(code);
+    expect(JSON.stringify(body)).not.toContain('public.users');
+  });
+
+  it('rejects a malformed RPC result with 500', async () => {
+    rpc.mockResolvedValueOnce({ data: { ok: true }, error: null });
+    const res = await staffPATCH(req('PATCH', `/api/admin/staff/${RIDER}`, { full_name: 'Renamed' }), ctx(RIDER));
+    expect(res.status).toBe(500);
   });
 
   it('toggles customer cod_blocked and rejects non-customers', async () => {
@@ -278,9 +365,30 @@ describe('POST /api/admin/staff/[id]/reveal-pin', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await json(res)).toEqual({ user_id: RIDER, pin: '654321' });
-    const log = writeAuditLog.mock.calls[0]![0] as Row;
-    expect(log.action).toBe('STAFF_PIN_REVEALED');
+    expect(writeAuditLog).not.toHaveBeenCalled();
+    expect(store.security_audit_logs).toHaveLength(1);
+    const log = store.security_audit_logs![0]!;
+    expect(log).toMatchObject({
+      actor_user_id: ADMIN,
+      actor_role: 'SUPER_ADMIN',
+      action: 'STAFF_PIN_REVEALED',
+      target_type: 'user',
+      target_id: RIDER,
+      metadata_json: { target_role: 'DELIVERY_PARTNER' },
+      ip_address: null,
+    });
     expect(JSON.stringify(log)).not.toContain('654321');
+  });
+
+  it('fails closed with 500 AUDIT_LOG_FAILED and zero plaintext PIN when the audit insert fails', async () => {
+    insertError = { code: '08006', message: 'connection failure writing public.security_audit_logs' };
+    const res = await revealPOST(req('POST', `/api/admin/staff/${RIDER}/reveal-pin`), ctx(RIDER));
+    expect(res.status).toBe(500);
+    const raw = await res.text();
+    expect((JSON.parse(raw) as Row).error.code).toBe('AUDIT_LOG_FAILED');
+    expect(raw).not.toContain('654321');
+    expect(raw).not.toContain('security_audit_logs');
+    expect(writeAuditLog).not.toHaveBeenCalled();
   });
 
   it('rejects customer, missing, wrong role, CSRF', async () => {

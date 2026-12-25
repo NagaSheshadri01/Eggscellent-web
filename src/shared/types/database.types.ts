@@ -677,6 +677,9 @@ isOneToOne: false
 "rpc_admin_packing_summary":
 { Args: { "p_delivery_date": string,"p_slot_id": string }; Returns: Json
                            },
+"rpc_admin_update_staff":
+{ Args: { "p_actor_user_id": string,"p_full_name"?: string,"p_ip_address"?: string,"p_is_active"?: boolean,"p_pin_encrypted"?: string,"p_role"?: Database["public"]['Enums']["user_role_enum"],"p_target_user_id": string }; Returns: Json
+                           },
 "rpc_approve_account_deletion":
 { Args: { "p_actor_user_id": string,"p_ip_address"?: string,"p_phone_restriction_hash"?: string,"p_target_user_id": string }; Returns: Json
                            },

@@ -8,6 +8,7 @@ import type { AppRole } from '@/server/auth/sessions';
 import { HttpError } from '@/server/http/errors';
 import { logError } from '@/server/http/redact';
 import { getAdminClient } from '@/server/supabase/adminClient';
+import type { Database } from '@/shared/types/database.types';
 import type {
   ApproveAccountDeletionInput,
   CreateStaffInput,
@@ -48,23 +49,6 @@ function toSafeUser<T extends RawUser>(row: T) {
     ...(safe as Omit<T, 'pin_encrypted'>),
     is_pin_locked: pin_locked_until !== null && new Date(pin_locked_until).getTime() > Date.now(),
   };
-}
-
-export async function revokeUserSessionsAndChallenges(userId: string): Promise<void> {
-  const db = getAdminClient();
-  const now = new Date().toISOString();
-  const sessions = await db
-    .from('user_sessions')
-    .update({ revoked_at: now })
-    .eq('user_id', userId)
-    .is('revoked_at', null);
-  if (sessions.error) throw internal('session revoke failed', sessions.error);
-  const challenges = await db
-    .from('pin_gate_challenges')
-    .update({ consumed_at: now })
-    .eq('user_id', userId)
-    .is('consumed_at', null);
-  if (challenges.error) throw internal('pin challenge revoke failed', challenges.error);
 }
 
 export async function listAdminUsers(options: { view?: 'staff' | 'customers'; q?: string; limit?: number } = {}) {
@@ -143,83 +127,46 @@ export async function updateStaffAccount(
   input: UpdateStaffInput,
   ipAddress?: string | null,
 ) {
-  const db = getAdminClient();
-  const found = await db
-    .from('users')
-    .select('id, role, is_active')
-    .eq('id', targetUserId)
-    .is('anonymized_at', null)
-    .maybeSingle();
-  if (found.error) throw internal('staff lookup failed', found.error);
-  const target = found.data;
-  if (!target) throw new HttpError(404, 'NOT_FOUND', 'Account not found.');
-  if (target.role === 'CUSTOMER') {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Use the customer COD block control for customer accounts.');
-  }
+  const pinEncrypted = input.pin !== undefined ? await encryptPin(input.pin, targetUserId) : undefined;
+  const rpcParams: Database['public']['Functions']['rpc_admin_update_staff']['Args'] = {
+    p_actor_user_id: actor.userId,
+    p_target_user_id: targetUserId,
+    ...(input.full_name !== undefined ? { p_full_name: input.full_name } : {}),
+    ...(input.role !== undefined ? { p_role: input.role } : {}),
+    ...(pinEncrypted !== undefined ? { p_pin_encrypted: pinEncrypted } : {}),
+    ...(input.is_active !== undefined ? { p_is_active: input.is_active } : {}),
+    ...(ipAddress ? { p_ip_address: ipAddress } : {}),
+  };
+  const { data, error } = await getAdminClient().rpc('rpc_admin_update_staff', rpcParams);
+  if (error) throw mapStaffRpcError(error);
+  const result = parseStaffUpdateResult(data);
+  if (!result) throw internal('staff update rpc returned malformed result', { message: 'malformed rpc result' });
+  return { staff: toSafeUser(result.staff), sessions_revoked: result.sessionsRevoked ? 1 : 0 };
+}
 
-  const losesAdmin = input.is_active === false || (input.role !== undefined && input.role !== 'SUPER_ADMIN');
-  if (actor.userId === targetUserId && losesAdmin) {
-    throw new HttpError(
-      409,
-      'SELF_LOCKOUT_FORBIDDEN',
-      'You cannot deactivate or demote your own Super Admin account.',
-    );
-  }
-  if (target.role === 'SUPER_ADMIN' && target.is_active === true && losesAdmin) {
-    const others = await db
-      .from('users')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'SUPER_ADMIN')
-      .eq('is_active', true)
-      .is('anonymized_at', null)
-      .neq('id', targetUserId);
-    if (others.error) throw internal('super admin count failed', others.error);
-    if ((others.count ?? 0) === 0) {
-      throw new HttpError(409, 'SOLE_SUPER_ADMIN_REQUIRED', 'Cannot deactivate or demote the last active Super Admin.');
-    }
-  }
+const STAFF_RPC_ERRORS: Record<string, { status: number; message: string }> = {
+  SELF_LOCKOUT_FORBIDDEN: { status: 409, message: 'You cannot deactivate or demote your own Super Admin account.' },
+  SOLE_SUPER_ADMIN_REQUIRED: { status: 409, message: 'Cannot deactivate or demote the last active Super Admin.' },
+  NOT_FOUND: { status: 404, message: 'Account not found.' },
+  FORBIDDEN: { status: 403, message: 'You do not have access to this action.' },
+  VALIDATION_ERROR: { status: 400, message: 'Request validation failed.' },
+};
 
-  const patch: {
-    full_name?: string;
-    role?: (typeof STAFF_ROLES)[number];
-    is_active?: boolean;
-    pin_encrypted?: string;
-    pin_failed_attempts?: number;
-    pin_locked_until?: null;
-    updated_at: string;
-  } = { updated_at: new Date().toISOString() };
-  if (input.full_name !== undefined) patch.full_name = input.full_name;
-  if (input.role !== undefined) patch.role = input.role;
-  if (input.is_active !== undefined) patch.is_active = input.is_active;
-  if (input.pin !== undefined) {
-    patch.pin_encrypted = await encryptPin(input.pin, targetUserId);
-    patch.pin_failed_attempts = 0;
-    patch.pin_locked_until = null;
-  }
+function mapStaffRpcError(err: { message?: string }): HttpError {
+  const code = /^([A-Z_]+):/.exec(err.message ?? '')?.[1];
+  const mapped = code ? STAFF_RPC_ERRORS[code] : undefined;
+  if (code && mapped) return new HttpError(mapped.status, code, mapped.message);
+  return internal('staff update rpc failed', err);
+}
 
-  const { data, error } = await db
-    .from('users')
-    .update(patch)
-    .eq('id', targetUserId)
-    .select(ADMIN_USER_COLUMNS)
-    .single();
-  if (error || !data) throw internal('staff update failed', error ?? { message: 'no row returned' });
-
-  const revoke = input.pin !== undefined || (input.role !== undefined && input.role !== target.role) || input.is_active === false;
-  if (revoke) await revokeUserSessionsAndChallenges(targetUserId);
-
-  await writeAuditLog({
-    action: 'STAFF_ACCOUNT_UPDATED',
-    actor_user_id: actor.userId,
-    target_type: 'user',
-    target_id: targetUserId,
-    metadata: {
-      changed_fields: Object.keys(input).sort().join(','),
-      sessions_revoked: revoke ? 1 : 0,
-    },
-    ipAddress,
-  });
-  return { staff: toSafeUser(data), sessions_revoked: revoke ? 1 : 0 };
+function parseStaffUpdateResult(data: unknown): { staff: RawUser; sessionsRevoked: boolean } | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const { staff, sessions_revoked } = data as { staff?: unknown; sessions_revoked?: unknown };
+  if (typeof staff !== 'object' || staff === null || typeof sessions_revoked !== 'boolean') return null;
+  const row = staff as Record<string, unknown>;
+  const locked = row.pin_locked_until;
+  if (locked !== null && locked !== undefined && typeof locked !== 'string') return null;
+  return { staff: { ...row, pin_locked_until: locked ?? null }, sessionsRevoked: sessions_revoked };
 }
 
 export async function updateCustomerCodBlocked(
@@ -275,14 +222,22 @@ export async function revealStaffPin(actor: StaffActor, targetUserId: string, ip
     throw new HttpError(409, 'PIN_NOT_SET', 'No PIN is configured for this staff account.');
   }
   const pin = await decryptPin(target.pin_encrypted, target.id);
-  await writeAuditLog({
-    action: 'STAFF_PIN_REVEALED',
-    actor_user_id: actor.userId,
-    target_type: 'user',
-    target_id: target.id,
-    metadata: { target_role: target.role },
-    ipAddress,
-  });
+  // PRD-047: the reveal audit is fail-closed — never best-effort `writeAuditLog`.
+  const audit = await getAdminClient()
+    .from('security_audit_logs')
+    .insert({
+      actor_user_id: actor.userId,
+      actor_role: actor.role,
+      action: 'STAFF_PIN_REVEALED',
+      target_type: 'user',
+      target_id: target.id,
+      metadata_json: { target_role: target.role },
+      ip_address: ipAddress ?? null,
+    });
+  if (audit.error) {
+    logError('pin reveal audit insert failed', audit.error);
+    throw new HttpError(500, 'AUDIT_LOG_FAILED', 'Unable to record PIN reveal audit log; reveal aborted.');
+  }
   return { user_id: target.id, pin };
 }
 

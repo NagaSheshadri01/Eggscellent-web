@@ -215,6 +215,7 @@ afterAll(async () => {
       "DELETE FROM public.user_notifications WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.notification_outbox WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.pin_gate_challenges WHERE user_id = ANY($1::uuid[])",
+      "DELETE FROM public.user_sessions WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.wallet_topups WHERE user_id = ANY($1::uuid[])",
       "DELETE FROM public.wallets WHERE user_id = ANY($1::uuid[])",
       "UPDATE public.users SET subscription_address_id = NULL WHERE id = ANY($1::uuid[])",
@@ -632,5 +633,118 @@ describe("DB Suite 2: concurrency & race conditions (PRD-181)", { timeout: 60_00
       [userId],
     );
     expect(subs[0]?.n).toBe(1);
+  });
+
+  describe("11. rpc_admin_update_staff (0008, Findings A1/A2)", () => {
+    const VALID_PIN_CIPHERTEXT = "v1:suite2-iv-0000:suite2-rotated-ciphertext";
+    const updateStaff = (actor: string, target: string, role: string | null, pinEncrypted: string | null = null) =>
+      rpc(
+        `public.rpc_admin_update_staff($1::uuid, $2::uuid, NULL, $3::public.user_role_enum, $4, NULL, NULL)`,
+        [actor, target, role, pinEncrypted],
+      );
+    const activeSuperAdmins = async () =>
+      (
+        await one<{ n: number }>(
+          `SELECT COUNT(*)::int AS n FROM public.users
+            WHERE role = 'SUPER_ADMIN' AND is_active AND anonymized_at IS NULL`,
+        )
+      ).n;
+
+    it("11a. concurrent mutual demotion of two SUPER_ADMINs lets exactly one win", async () => {
+      const adminA = await createUser("SUPER_ADMIN");
+      const adminB = await createUser("SUPER_ADMIN");
+      expect(await activeSuperAdmins()).toBeGreaterThanOrEqual(2);
+
+      const results = await Promise.all([
+        settle(updateStaff(adminA, adminB, "OPERATIONS_STAFF")),
+        settle(updateStaff(adminB, adminA, "OPERATIONS_STAFF")),
+      ]);
+
+      // The global advisory lock serializes both calls; the second re-reads its actor after the
+      // first commit, so it is no longer an active SUPER_ADMIN and is rejected by the actor guard
+      // (or, if it were still counted, by the sole-SUPER_ADMIN guard).
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      const failures = results.flatMap((r) => (r.ok ? [] : [r.error]));
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatch(/^(FORBIDDEN|SOLE_SUPER_ADMIN_REQUIRED):/);
+
+      const roles = await rows<{ id: string; role: string }>(
+        "SELECT id, role::text AS role FROM public.users WHERE id = ANY($1::uuid[])",
+        [[adminA, adminB]],
+      );
+      expect(roles.filter((r) => r.role === "SUPER_ADMIN")).toHaveLength(1);
+      expect(roles.filter((r) => r.role === "OPERATIONS_STAFF")).toHaveLength(1);
+      expect(await activeSuperAdmins()).toBeGreaterThanOrEqual(1);
+
+      const audits = await rows<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM public.security_audit_logs
+          WHERE action = 'STAFF_ACCOUNT_UPDATED' AND target_id = ANY($1::text[])`,
+        [[adminA, adminB]],
+      );
+      expect(audits[0]?.n).toBe(1);
+    });
+
+    it("11b. a PIN rotation resets lockout and revokes sessions + challenges atomically with an audit row", async () => {
+      const admin = await createUser("SUPER_ADMIN");
+      const riderId = await createUser("DELIVERY_PARTNER");
+      await pool.query(
+        `UPDATE public.users SET pin_failed_attempts = 5, pin_locked_until = NOW() + INTERVAL '15 minutes'
+          WHERE id = $1`,
+        [riderId],
+      );
+      await pool.query(
+        `INSERT INTO public.user_sessions (user_id, token_hash, expires_at)
+         VALUES ($1, $2, NOW() + INTERVAL '4 hours'), ($1, $3, NOW() + INTERVAL '4 hours')`,
+        [riderId, randomBytes(32).toString("hex"), randomBytes(32).toString("hex")],
+      );
+      await pool.query(
+        `INSERT INTO public.pin_gate_challenges (user_id, nonce_hash, expires_at)
+         VALUES ($1, $2, NOW() + INTERVAL '10 minutes')`,
+        [riderId, randomBytes(32).toString("hex")],
+      );
+
+      const result = (await updateStaff(admin, riderId, null, VALID_PIN_CIPHERTEXT)) as unknown as {
+        staff: Record<string, unknown>;
+        sessions_revoked: boolean;
+        revoked_sessions_count: number;
+        revoked_challenges_count: number;
+      };
+      expect(result.sessions_revoked).toBe(true);
+      expect(result.revoked_sessions_count).toBe(2);
+      expect(result.revoked_challenges_count).toBe(1);
+      expect(result.staff).not.toHaveProperty("pin_encrypted");
+      expect(JSON.stringify(result)).not.toContain(VALID_PIN_CIPHERTEXT);
+
+      const user = await one<{ pin: string; attempts: number; locked: string | null }>(
+        `SELECT pin_encrypted AS pin, pin_failed_attempts AS attempts, pin_locked_until::text AS locked
+           FROM public.users WHERE id = $1`,
+        [riderId],
+      );
+      expect(user).toEqual({ pin: VALID_PIN_CIPHERTEXT, attempts: 0, locked: null });
+
+      const openSessions = await one<{ n: number }>(
+        "SELECT COUNT(*)::int AS n FROM public.user_sessions WHERE user_id = $1 AND revoked_at IS NULL",
+        [riderId],
+      );
+      expect(openSessions.n).toBe(0);
+      const openChallenges = await one<{ n: number }>(
+        "SELECT COUNT(*)::int AS n FROM public.pin_gate_challenges WHERE user_id = $1 AND consumed_at IS NULL",
+        [riderId],
+      );
+      expect(openChallenges.n).toBe(0);
+
+      const audit = await one<{ actor: string; role: string; meta: Record<string, unknown> }>(
+        `SELECT actor_user_id::text AS actor, actor_role AS role, metadata_json AS meta
+           FROM public.security_audit_logs
+          WHERE action = 'STAFF_ACCOUNT_UPDATED' AND target_id = $1`,
+        [riderId],
+      );
+      expect(audit.actor).toBe(admin);
+      expect(audit.role).toBe("SUPER_ADMIN");
+      expect(audit.meta).toMatchObject({ changed_fields: "pin", sessions_revoked: 1 });
+      const metaText = JSON.stringify(audit.meta);
+      expect(metaText).not.toContain("pin_encrypted");
+      expect(metaText).not.toContain(VALID_PIN_CIPHERTEXT);
+    });
   });
 });
