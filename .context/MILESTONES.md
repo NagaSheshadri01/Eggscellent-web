@@ -5,62 +5,46 @@
 - [x] **Phase 2: Security Perimeter, Auth/2FA & Public Storefront** — Archived in `.context/ARCHIVE.md`.
 - [x] **Phase 3: Customer Commerce, Wallet & Subscriptions** — Archived in `.context/ARCHIVE.md`.
 - [x] **Phase 4: Delivery Portal, Daily Dispatch & GST/ITR-4** — Archived in `.context/ARCHIVE.md`.
-- [ ] **Phase 5: Admin Config, Standalone Cron & Staging** — Catalog CRUD + WebP upload + archive/migrate, Service Zones re-eval, Slots/Fees/CMS/Append-only Legal Profiles, Staff CRUD + audited `/reveal-pin`, Deletion queue, Campaigns, 7-job Automation Panel, decoupled `cron-worker/`, Sentry + daily `pg_dump`/age backup, Staging deploy & Playwright E2E (Suites 1–5).
+- [x] **Phase 5: Admin Config, Standalone Cron & Staging** — Archived in `.context/ARCHIVE.md`.
 - [ ] **Phase 6 (PRD Phase 5): Live Cutover** — Live PG + HMAC webhook, live Meta Cloud API + WhatsApp One-Time bot, `GRV-` grievance modal, Workers Paid + 3 R2 buckets, Turnstile prod + WAF + `/api/catalog` Cache Rule, CSP Enforce, k6 load (Suite 6) & Staging R2 restore drill (Suite 7).
 
 ---
 
-## Active Phase: Phase 5 — Admin Config, Standalone Cron & Staging
+## Active Phase: Phase 6 (PRD Phase 5) — Live Cutover
 
-- [x] **M5.1 — Phase 5 Admin Config Zod Schemas & GeoJSON Polygon / Address Re-Evaluation Helpers**
-  - Create `src/shared/schemas/admin-config.ts` (strict `.strict()` Zod schemas for parent/variant catalog CRUD, stock toggles, variant archive + migration, service zone GeoJSON Polygon/MultiPolygon + Hub Pin, delivery slots with `MORNING_SUB` `cutoff_time = NULL` rule, separate `SUBSCRIPTION`/`ONE_TIME` fee configs with contiguous `slabs_json` from `0` ending `max_km: null`, CMS banners/caps/6 legal Markdown policies, append-only store legal profile, staff CRUD + customer `cod_blocked`, notification campaigns, and 7-job automation updates/manual run).
-  - Extend `src/server/domain/geo.service.ts` with strict GeoJSON closed-ring validation (`>= 4` vertices, first coord === last coord, finite bounds) and synchronous keyset-paginated (`<= 500` rows/page) active-address `@turf/*` re-evaluation returning newly unserviceable active subscriber count (PRD-046, PRD-109, PRD-149).
-  - Add unit tests in `tests/unit/admin-config-foundation.test.ts`.
+- [ ] **M6.1 — Customer Callback & Grievance Tracking (`GRV-{YY}{M}{NNN}`) APIs & UI (PRD-037)**
+  - Add `src/shared/schemas/grievance.ts`, `src/server/domain/grievance.service.ts` (Turnstile-verified `POST /api/grievances`, max 3 OPEN per user & 5/hour rate cap, `grievance_ref_seq`-backed `GRV-{YY}{M}{NNN}`, immutable `recorded_copy_snapshot`, immediate `acknowledged_at = NOW()`), `GET/POST /api/grievances`, and `SUPER_ADMIN` `GET /api/admin/grievances` + `PATCH /api/admin/grievances/[id]` (`RESOLVED` + `resolution_note` + audit log).
+  - Wire storefront Help/Footer & Order Detail Callback/Grievance modal plus Admin `/admin/grievances` queue (role-gated strictly to `SUPER_ADMIN`); add unit tests.
 
-- [x] **M5.2 — Admin Catalog CRUD, Stock Toggles, Variant Archive/Migrate & WebP Photo Upload APIs**
-  - Create `src/server/domain/admin-catalog.service.ts` (`import 'server-only'`) covering parent/variant CRUD (including Admin-only `batch_number` & `compliance_notes`), `OPERATIONS_STAFF` stock-toggle-only path (`one_time_in_stock`, `subscription_in_stock`), `subscription_price_paise` affected-subscriber count response, `rpc_archive_variant_with_migration`, magic-byte verified WebP photo upload (streaming 1 MB cap, Supabase Storage in Dev), audit logging, and catalog cache revalidation (PRD-008, PRD-045, PRD-162).
-  - Create `/api/admin/catalog/parents`, `/api/admin/catalog/parents/[id]`, `/api/admin/catalog/variants`, `/api/admin/catalog/variants/[id]`, `/api/admin/catalog/variants/[id]/archive`, and `/api/admin/catalog/upload-image` (split into M5.2a/M5.2b if needed to honor 6-file cap).
-  - Add unit tests in `tests/unit/admin-catalog-api.test.ts`.
+- [ ] **M6.2 — Live Payment Gateway Adapter (`IPaymentGateway`) & `POST /api/webhooks/pg` (PRD-055, PRD-099, PRD-155)**
+  - Implement live PG adapter behind `IPaymentGateway` (selected vendor: Razorpay / Cashfree / PhonePe PG per PRD-189) supporting One-Time `ONLINE_PG` orders, `wallet_topups`, and WhatsApp payment links with 8s timeout and embedded JS or GET-return checkout (no cross-site POST cookie drops).
+  - Implement `POST /api/webhooks/pg`: streaming 64 KB `readBoundedBytes` before JSON parse, constant-time HMAC-SHA256 verification (`401` on invalid signature), `< 5s` response with zero outbound calls, `200 OK` on valid non-captured events (`payment.failed`, `refund.processed`), strict `INR` + `amount_paise` + `purpose` (`ORDER` | `WALLET_TOPUP`) + `ref_id` routing, late/duplicate auto-credit to `wallets.available_balance_paise`, and `ORPHANED_PAYMENT_DELETED_USER` Critical Sentry alert for anonymized users; add unit tests.
 
-- [x] **M5.3 — Admin Service Zones, Slots, Fee Configs, CMS Policies & Append-Only Legal Profiles APIs**
-  - Create `src/server/domain/admin-settings.service.ts` (`import 'server-only'`) enforcing `SUPER_ADMIN`-only access, GeoJSON validation + synchronous `<= 500` keyset address re-evaluation, single active `MORNING_SUB` slot invariant, contiguous `slabs_json` validation, sanitized CMS Markdown & wallet/COD cap updates, append-only `store_legal_profiles` inserts, and audit logging (PRD-046, PRD-077, PRD-109, PRD-152).
-  - Create `SUPER_ADMIN`-only routes under `/api/admin/zones`, `/api/admin/zones/[id]`, `/api/admin/slots`, `/api/admin/slots/[id]`, `/api/admin/fees`, `/api/admin/cms`, and `/api/admin/legal-profiles` (split into M5.3a/M5.3b if needed).
-  - Add unit tests in `tests/unit/admin-settings-api.test.ts`.
+- [ ] **M6.3 — Live Meta Cloud API Direct (`IMessagingProvider`) for Synchronous OTP & Cron Outbox (PRD-056, PRD-073, PRD-189)**
+  - Implement live Meta Cloud API Direct adapter in `src/server/integrations/messaging.adapter.ts` (6s hard timeout, 0 automatic retries for synchronous Login OTPs, `X-Hub-Signature-256` constant-time verification) and in `cron-worker/` (8s per Meta API call, max 4 parallel sends, `2m -> 10m -> 30m` exponential backoff, live opt-out `SKIPPED_OPT_OUT`).
+  - Gate provider selection cleanly by environment (`APP_ENV` + credentials) while keeping `StubMessagingProvider` isolated strictly to non-production dev/test; add unit tests.
 
-- [x] **M5.4 — Admin Staff/Rider CRUD, Audited PIN Reveal, Customer `cod_blocked` & DPDP Deletion Approval APIs**
-  - Create `src/server/domain/admin-staff.service.ts` (`import 'server-only'`) enforcing `SUPER_ADMIN`-only access: Staff/Rider CRUD with AAD-bound AES-256-GCM PIN encryption, bulk list strictly omitting `pin_*`, dedicated audited PIN reveal (`STAFF_PIN_REVEALED`, `Cache-Control: no-store`), 0s revocation of `user_sessions` + `pin_gate_challenges` on PIN/role/deactivation edits, self-lockout & sole-`SUPER_ADMIN` guards, customer `cod_blocked` toggle, and DPDP Deletion Approval Queue invoking `rpc_approve_account_deletion` with salted HMAC `phone_restriction_hashes` when `cod_blocked = true` (PRD-010, PRD-011, PRD-050, PRD-110, PRD-158, PRD-167 #22).
-  - Create `/api/admin/staff`, `/api/admin/staff/[id]`, `/api/admin/staff/[id]/reveal-pin`, `/api/admin/deletions`, and `/api/admin/deletions/[id]/approve`.
-  - Add unit tests in `tests/unit/admin-staff-deletions-api.test.ts`.
+- [ ] **M6.4 — Multi-Turn WhatsApp One-Time Ordering Bot (`POST /api/webhooks/whatsapp`, PRD-057, PRD-069, PRD-156)**
+  - Implement `GET/POST /api/webhooks/whatsapp`: Meta hub verify challenge (`GET`), streaming 1 MB `readBoundedBytes` + constant-time `X-Hub-Signature-256` verification (`POST`), atomic `wamid` deduplication (`whatsapp_webhook_events`), 30-min `whatsapp_sessions` state machine (pack selection -> native GPS pin `@turf/*` validation -> BSUID 10-digit phone prompt when phone omitted -> unified `rpc_checkout_one_time` -> PG payment link or COD confirmation); add unit tests.
 
-- [x] **M5.5 — Admin Notification Campaigns & 7-Job Automation Control APIs**
-  - Create `src/server/domain/admin-automation.service.ts` (`import 'server-only'`) covering `SUPER_ADMIN`-only Campaign Builder CRUD, live audience & WhatsApp cost preview, 100% SQL `rpc_fanout_campaign`, 7-job `automation_schedules` read/patch (including `MORNING_CUTOFF` `target_delivery_date`), manual "Run Now" strictly via private Cloudflare Workers RPC Service Binding (`CRON_WORKER`), and audit logging (PRD-048, PRD-068, PRD-152).
-  - Create `/api/admin/campaigns`, `/api/admin/campaigns/[id]/send`, `/api/admin/automation`, `/api/admin/automation/[job_key]`, and `/api/admin/automation/[job_key]/run`.
-  - Add unit tests in `tests/unit/admin-campaigns-automation-api.test.ts`.
+- [ ] **M6.5 — Cloudflare Workers Paid & 3 R2 Buckets Integration (PRD-169, PRD-173)**
+  - Configure native R2 bindings in `wrangler.jsonc` (`eggscellent-products-public` -> `media.eggscellent.in` with immutable cache headers for Admin Catalog WebP uploads) and `cron-worker/wrangler.jsonc` (`eggscellent-ops-private` for `shift-sheets/{date}.csv` with 2-day lifecycle, no bucket lock).
+  - Upgrade `.github/workflows/daily-backup.yml` to upload UTC `.dump.age` backups to private R2 bucket `eggscellent-backups-private` (bucket-scoped CI Read/Write token, 30-day R2 Bucket Lock + 31-day lifecycle delete rule); update unit/workflow contract tests.
 
-- [x] **M5.6 — Admin Catalog & Settings UI (`/admin/catalog`, `/admin/settings`)**
-  - Update `src/app/admin/layout.tsx` Control Room navigation with role-gated links (`/admin/catalog` for Staff & Super Admin; `/admin/settings`, `/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation` strictly for `SUPER_ADMIN`).
-  - Build `/admin/catalog` (`OPERATIONS_STAFF` stock-toggle view vs. `SUPER_ADMIN` full CRUD, WebP `<= 150 KB` compressed photo upload, subscriber count + 1-click Campaign shortcut, variant archive/migrate modal) and `/admin/settings` (`SUPER_ADMIN`-only Service Zones editor + unserviceable subscriber banner, Slots, Contiguous Fee Slabs, CMS & 6 Legal Policies, Append-Only Legal Profile history).
-  - Add component unit tests in `tests/unit/admin-catalog-settings-ui.test.tsx`.
+- [ ] **M6.6 — Production Edge Hardening: CSP Enforce, Turnstile Prod, WAF, Cache Rule & Deploy Workflow (PRD-163, PRD-174, PRD-187)**
+  - Switch `next.config.ts` from `Content-Security-Policy-Report-Only` to enforced `Content-Security-Policy` (aligned with live PG checkout hosts, Turnstile, `media.eggscellent.in`, and map tile hosts; zero `'unsafe-eval'` outside `development`).
+  - Create `.github/workflows/deploy-production.yml` (manual approval `environment: production`, IPv4 `pooler.supabase.com:5432` check, `supabase db push` -> `lockdown.sql` -> live Suite 1 -> `test:security` -> `working-directory: cron-worker` deploy -> Web Worker deploy) and `docs/PRODUCTION_RUNBOOK.md` (Cloudflare WAF burst rule, `GET /api/catalog` Cache Rule, `wrangler rollback` < 2m, PRD-170 DR restore); add workflow/CSP tests.
 
-- [x] **M5.7 — Admin Staff, DPDP Deletions, Campaigns & 7-Job Automation UI (`/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`)**
-  - Build `SUPER_ADMIN`-only pages (line-1 `requireRole(['SUPER_ADMIN'])` stealth guards): `/admin/staff` (Staff/Rider CRUD, audited PIN Reveal modal, customer `cod_blocked`), `/admin/deletions` (blocker summary + mandatory 14-day PG refund/debit warning banner per PRD-050), `/admin/campaigns` (filter builder, SKU pre-filter, WhatsApp cost preview, SQL fan-out send), and `/admin/automation` (all 7 job control cards with `last_run_at`/`last_status`/`last_error`, `WHATSAPP_OUTBOX` dead-letter badge, `DB_HYGIENE_CLEANUP` size badge, `MORNING_CUTOFF` `target_delivery_date` Run Now).
-  - Add component unit tests in `tests/unit/admin-ops-tools-ui.test.tsx`.
+- [ ] **M6.7 — Expand Security Suite 3 & Financial/Webhook Matrix Suite 4 for Live Cutover (PRD-182, PRD-183)**
+  - Expand `tests/security/suite3-app-security.test.ts` covering `/api/grievances` (Turnstile, rate cap, IDOR, `SUPER_ADMIN` queue RBAC), `/api/webhooks/pg` (forged HMAC `401`, > 64 KB `413`), `/api/webhooks/whatsapp` (forged `X-Hub-Signature-256` `401`, > 1 MB `413`), enforced CSP header assertions, and fail-closed production provider guards.
+  - Expand `tests/db/suite4-financial-dpdp.test.ts` / webhook matrix verifying 3x replayed PG webhooks & WhatsApp `wamid`, `payment.failed` `200 OK`, `ORDER` vs. `WALLET_TOPUP` routing, late/duplicate PG auto-credit, and `ORPHANED_PAYMENT_DELETED_USER`.
 
-- [x] **M5.8 — Decoupled Standalone Cron Worker (`cron-worker/`) Full 7-Job Engine**
-  - Implement all 7 jobs in `cron-worker/src/` (`MORNING_CUTOFF` keyset batching + 5-min lease, `PG_EXPIRY`, `POD_CLEANUP` `<= 50` deletes/tick skipping open `DISPUTED_HOLD`, `WHATSAPP_OUTBOX` via `rpc_claim_outbox_batch` + max 4 parallel sends using Stub provider until Phase 6, `SHIFT_SHEET_EXPORT`, `DB_HYGIENE_CLEANUP` + 350 MB alert check, `CAMPAIGN_DISPATCHER`), `*/2 * * * *` scheduler enforcing at most 1 heavy job per tick + `MAINTENANCE_MODE = FULL` short-circuit, and `CronWorkerEntrypoint.runJob` for Admin Service Binding triggers (PRD-048, PRD-065, PRD-073, PRD-176).
-  - Verify `cron-worker/` unit tests, `npx tsc --noEmit`, and `npx wrangler deploy --dry-run`.
+- [ ] **M6.8 — Suite 6 Abuse Protection & 30-VU k6 Load Script + Suite 7 Encrypted R2 Restore Drill Tooling (PRD-170, PRD-185, PRD-186)**
+  - Author `tests/load/suite6-k6-staging.js` (30 concurrent users for 2 min across `/api/catalog` edge cache HIT with zero `Set-Cookie`, `/api/cart/quote`, and checkout; thresholds: checkout p95 `< 800 ms`, `0 HTTP 1102` CPU errors, OTP burst/WAF `403`/`429`, 3rd COD/PG `409`).
+  - Author `scripts/verify-dr-restore.sql` / runbook verification checks for Suite 7 (PRD-170 restore drill: `lockdown.sql` + Suite 1 + `SKIPPED_RESTORE` outbox suppression + zero duplicate WhatsApp sends).
 
-- [x] **M5.9 — Sentry Observability, Capacity Alerts & Daily Encrypted `pg_dump`/age Backup Pipeline**
-  - Wire redacted Sentry error/alert reporting into both the Web Worker and `cron-worker/` covering 5xx errors, cron failures, stale/dead-letter `FAILED > 10` outbox alerts, daily OTP `> 500`, DB size `>= 350 MB`, and POD storage `>= 700 MB` (PRD-164, PRD-177).
-  - Create `.github/workflows/daily-backup.yml` (4:00 AM IST over IPv4 Supavisor port 5432, `pg_dump --format=custom --schema=public --no-owner --no-privileges`, `age` asymmetric public-key encryption, UTC filename, 7-day GitHub Artifacts retention in Staging ready for Phase 6 R2 bucket lock, PRD-169).
-  - Add unit tests in `tests/unit/observability-and-backup.test.ts`.
+- [ ] **M6.9 — Phase 6 Read-Only No-Code Final Launch Audit (Playbook D) & P0/P1 Remediation**
+  - Run mandatory Playbook D read-only audit (`/model opus`, Plan Mode) across all Phase 6 live PG/Meta/WhatsApp bot adapters, grievances, R2 bindings, enforced CSP, Production deploy/backup workflows, and Suites 1–7; remediate all P0/P1 findings before cutover.
 
-- [x] **M5.10 — Expand Vitest Security Suite 3 with Phase 5 Config, PIN Reveal, GeoJSON & Upload Gates**
-  - Expand `tests/security/suite3-app-security.test.ts` (PRD-182): Stealth 404 on `/admin/settings`, `/admin/staff`, `/admin/deletions`, `/admin/campaigns`, `/admin/automation`; `OPERATIONS_STAFF` 403 on all `SUPER_ADMIN`-only Phase 5 endpoints (allowing only catalog stock toggles); bulk staff list omitting `pin_encrypted`; audited PIN reveal & 0s session revocation on PIN/role/deactivation; malformed GeoJSON & non-contiguous slab rejections; WebP magic-byte & 1 MB cap; CSRF & byte caps across all Phase 5 routes.
-
-- [x] **M5.11 — Staging Deployment Workflow & Playwright E2E Suite 5 (PRD-184)**
-  - Create `.github/workflows/deploy-staging.yml` (`supabase db push` + `lockdown.sql` + CI SQL Permission Gate + OpenNext Web Worker & `cron-worker/` Staging deploy) and document Staging secrets/env checklist.
-  - Install Playwright and author Suite 5 (`tests/e2e/`) verifying Journeys 1–11 across desktop + 375px mobile viewports (auth/2FA, MapLibre pin picker + tile failover, checkout/wallet/subscriptions/ledger, `@media print` Bill of Supply, `/delivery` shift + POD upload + completion, `/admin` orders/disputes/COD/exports/catalog/settings/staff/automation).
-
-- [x] **M5.12 — Phase 5 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
-  - Run mandatory Playbook D read-only audit (`/model opus`, Plan Mode) across all Phase 5 admin config APIs/UI, `cron-worker/`, Sentry redaction, encrypted backup workflow, Suite 3, and Playwright Suite 5; remediate any P0/P1 findings and verify full gates green before Playbook G Phase 5 archival & Phase 6 Live Cutover.
+- [ ] **M6.10 — Production Cutover Checklist Sign-Off (PRD-188)**
+  - Verify authentic Sahasra Group WebP product photos (`<= 150 KB`), live Staging k6 (Suite 6) & R2 restore drill (Suite 7) sign-off, offline statutory gates (FSSAI, Legal Metrology, GHMC, NCH, CA), live PG/Meta production webhooks, and final `MAINTENANCE_MODE = OFF` launch checklist.
