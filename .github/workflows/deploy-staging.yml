@@ -142,6 +142,8 @@ jobs:
     timeout-minutes: 20
     env:
       E2E_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+      # Unauthenticated @staging-smoke subset only: Staging OTP mocking stays off and Turnstile fail-closed.
+      E2E_MODE: staging-smoke
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

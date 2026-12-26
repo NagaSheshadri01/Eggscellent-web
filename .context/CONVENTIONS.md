@@ -96,7 +96,7 @@ eggscellent-web/
 ## 4. Database & SQL Invariants (PostgreSQL 15+ / Supabase)
 
 - **30 Physical Tables in `public`:** Integer `BIGINT` paise for all money (`CHECK (>= 0)`, `CHECK (> 0)` on prices, top-ups, and ledger `amount_paise`); sum checks on `orders` (`total_amount_paise = subtotal_paise + delivery_fee_paise` AND `total_amount_paise = exempt_total_paise + taxable_total_paise + cgst_total_paise + sgst_total_paise`).
-- **29 `public.rpc_*` Functions:** Strictly `SECURITY INVOKER` + `SET search_path = ''`, executed exclusively via `service_role`. Never use `SECURITY DEFINER` or `private_rpc`.
+- **31 `public.rpc_*` Functions:** Strictly `SECURITY INVOKER` + `SET search_path = ''`, executed exclusively via `service_role`. Never use `SECURITY DEFINER` or `private_rpc`.
 - **Repeatable `lockdown.sql`:** `ENABLE ROW LEVEL SECURITY` on 100% of `public` tables with zero policies for `anon`/`authenticated`; `REVOKE ALL` on tables/sequences/functions from `PUBLIC, anon, authenticated`; global `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;` (no `IN SCHEMA public`); explicit `GRANT ALL ... TO service_role` + matching default privileges; `ALTER ROLE service_role SET statement_timeout = '15s';`.
 - **Explicit Schema Exclusions:**
   1. No `address_id` column on `subscriptions` or `subscription_ledger_overrides` (Single Canonical Subscription Address lives on `users.subscription_address_id`).
@@ -165,3 +165,8 @@ Must NOT implement: non-egg V1 groceries; uncertified Organic/Antibiotic-Free/Ho
 - **`server-only` in Vitest:** The package throws outside the `react-server` condition; `vitest.config.mts` aliases it to `node_modules/server-only/empty.js`.
 
 - **`overrides.postcss`:** Next 15.5.x bundles a nested `postcss <=8.5.22` (npm audit high); `"overrides": { "postcss": "$postcss" }` forces the direct ^8.5.35. A literal range like `^8.5.23` fails with `EOVERRIDE` because it conflicts with the direct dependency spec. Do not "fix" via `npm audit fix --force` (installs Next 16).
+
+- **Cron Worker Wrangler cwd:** `npm --prefix cron-worker exec wrangler` runs in the root `cwd` (picks the Web Worker config); always use `working-directory: cron-worker` / `cd cron-worker && npx wrangler ...`.
+- **Bulk serviceability re-evaluation:** Use pure-UPDATE `rpc_bulk_update_address_serviceability` (#31), never `.upsert()`, which resurrects DPDP-deleted addresses and clobbers concurrent edits.
+- **Legal profile timestamps:** Append-only `store_legal_profiles` always stamps server `NOW()` (never client `effective_from`) so `rpc_complete_order_delivery` and Admin UI never diverge.
+- **Staging E2E mode:** `deploy-staging.yml` runs Playwright strictly with `E2E_MODE=staging-smoke` so Staging auth/Turnstile stay fail-closed; full authenticated Suite 5 runs locally against `APP_ENV=development`.

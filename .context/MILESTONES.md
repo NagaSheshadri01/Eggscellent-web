@@ -62,5 +62,5 @@
   - Create `.github/workflows/deploy-staging.yml` (`supabase db push` + `lockdown.sql` + CI SQL Permission Gate + OpenNext Web Worker & `cron-worker/` Staging deploy) and document Staging secrets/env checklist.
   - Install Playwright and author Suite 5 (`tests/e2e/`) verifying Journeys 1–11 across desktop + 375px mobile viewports (auth/2FA, MapLibre pin picker + tile failover, checkout/wallet/subscriptions/ledger, `@media print` Bill of Supply, `/delivery` shift + POD upload + completion, `/admin` orders/disputes/COD/exports/catalog/settings/staff/automation).
 
-- [ ] **M5.12 — Phase 5 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
+- [x] **M5.12 — Phase 5 Read-Only No-Code Audit (Playbook D) & P0/P1 Remediation**
   - Run mandatory Playbook D read-only audit (`/model opus`, Plan Mode) across all Phase 5 admin config APIs/UI, `cron-worker/`, Sentry redaction, encrypted backup workflow, Suite 3, and Playwright Suite 5; remediate any P0/P1 findings and verify full gates green before Playbook G Phase 5 archival & Phase 6 Live Cutover.

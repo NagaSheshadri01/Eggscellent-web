@@ -57,6 +57,15 @@ describe("deploy-staging workflow contract", () => {
     expect(workflow).not.toContain("AGE_PRIVATE_KEY");
     expect(workflow).not.toContain("NEXT_PUBLIC_SUPABASE_");
   });
+
+  it("runs Staging E2E strictly as the unauthenticated staging-smoke subset", () => {
+    const e2eJob = workflow.slice(idx(workflow, "e2e-staging:"));
+    expect(e2eJob).toMatch(/env:\s*\n(?:\s+.*\n)*?\s+E2E_MODE: staging-smoke\s*\n/);
+    expect(e2eJob).toContain("E2E_BASE_URL: ${{ vars.STAGING_BASE_URL }}");
+    expect(idx(e2eJob, "E2E_MODE: staging-smoke")).toBeLessThan(idx(e2eJob, "steps:"));
+    expect(workflow).not.toContain("ENABLE_MOCK_OTP");
+    expect(workflow).toContain("playwright-report/");
+  });
 });
 
 describe("staging checklist", () => {
@@ -70,10 +79,21 @@ describe("staging checklist", () => {
     ]) {
       expect(checklist).toContain(term);
     }
-    expect(checklist.split("\n").length).toBeLessThanOrEqual(120);
+    expect(checklist.split("\n").length).toBeLessThanOrEqual(145);
     expect(checklist).not.toContain("npm --prefix cron-worker exec wrangler");
     expect(checklist).toContain("pooler.supabase.com");
     expect(checklist).toContain("cron-worker/wrangler.jsonc");
+    expect(checklist).toContain("cd cron-worker");
+  });
+
+  it("documents staging-smoke vs local full Suite 5 execution modes", () => {
+    expect(checklist).toContain("Playwright E2E Execution Modes (PRD-184)");
+    expect(checklist).toContain("E2E_MODE=staging-smoke");
+    expect(checklist).toContain("E2E_START_SERVER=1 npm run test:e2e");
+    expect(checklist).toContain("test-results/.auth/");
+    expect(checklist).toMatch(/Journey 11[^\n]*deletion/);
+    expect(checklist).toContain("ONLY against disposable local/dev data");
+    expect(checklist).toMatch(/`ENABLE_MOCK_OTP` stays unset/);
   });
 });
 

@@ -62,6 +62,18 @@ Run it locally with Staging `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `PIN
 - [ ] Cron Worker `*/2 * * * *` trigger fires (Dashboard logs)
 - [ ] Optional: re-run with `run_e2e = true`
 
+### Playwright E2E Execution Modes (PRD-184)
+
+- **Staging CI (`E2E_MODE=staging-smoke`):** `e2e-staging` runs only the unauthenticated `@staging-smoke` journeys (public storefront, Legal Metrology accordion, 6 policies, 375px mobile layout, Stealth 404 perimeter) on Desktop + 375px Mobile. `ENABLE_MOCK_OTP` stays unset and Turnstile stays fail-closed on Staging; no auth `storageState` is created.
+- **Local Full Suite 5 (`APP_ENV=development` + Docker Supabase):** runs all Journeys 1–11. `tests/e2e/global-setup.ts` logs in once per role (1 OTP/phone/run) and saves `storageState` under `test-results/.auth/`:
+
+  ```bash
+  npx playwright install chromium
+  E2E_START_SERVER=1 npm run test:e2e
+  ```
+
+> WARNING: Journey 11 approves eligible account deletion requests (irreversible DPDP erasure). Run full Suite 5 ONLY against disposable local/dev data, never Staging or Production.
+
 ## 5. Rollback (< 2 min Worker rollback)
 
 ```bash
